@@ -18,9 +18,14 @@ func CreateProjectFor(ctx context.Context, conn *sql.Conn, body *CreateProjectRe
 	}
 	now := UtcNow()
 	bootstrap := body.BootstrapValue()
+	allowlistEnabled := body.NetworkAllowlistEnabledValue()
+	allowlist := body.NetworkAllowlist
+	if allowlist == nil {
+		allowlist = []string{}
+	}
 	if _, err := conn.ExecContext(ctx,
-		"INSERT INTO projects (id, title, status, bootstrap_enabled, max_steps, schedule_id, created_at) VALUES (?, ?, 'active', ?, ?, ?, ?)",
-		projectID, body.Title, boolToInt(bootstrap), body.MaxSteps, scheduleID, now); err != nil {
+		"INSERT INTO projects (id, title, status, bootstrap_enabled, max_steps, network_allowlist_enabled, network_allowlist, schedule_id, created_at) VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?)",
+		projectID, body.Title, boolToInt(bootstrap), body.MaxSteps, boolToInt(allowlistEnabled), EncodeNetworkAllowlist(allowlist), scheduleID, now); err != nil {
 		return nil, err
 	}
 	facts := []Fact{{ID: "origin", Description: body.Origin}, {ID: "goal", Description: body.Goal}}
@@ -47,7 +52,8 @@ func CreateProjectFor(ctx context.Context, conn *sql.Conn, body *CreateProjectRe
 	return &ProjectDetail{
 		Project: ProjectMeta{
 			ID: projectID, Title: body.Title, Status: "active", BootstrapEnabled: bootstrap,
-			MaxSteps: body.MaxSteps, ScheduleID: scheduleID, CreatedAt: now,
+			MaxSteps: body.MaxSteps, NetworkAllowlistEnabled: allowlistEnabled, NetworkAllowlist: allowlist,
+			ScheduleID: scheduleID, CreatedAt: now,
 		},
 		Facts:   facts,
 		Intents: []Intent{},

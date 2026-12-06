@@ -37,7 +37,8 @@ func RunExploreTask(
 	lease.Start()
 	defer lease.Stop()
 
-	containerName, err := manager.EnsureRunning(projectID)
+	networkPolicy := projectNetworkPolicy(dispatch, project, worker)
+	containerName, err := manager.EnsureRunning(projectID, networkPolicy)
 	if err != nil {
 		log.Errorf("explore ensure container failed project=%s error=%s", projectID, err)
 		BestEffortRelease(client, projectID, intent.ID, worker.Name)
@@ -117,7 +118,7 @@ func RunExploreTask(
 			log.Warnf("explore parse failed project=%s intent=%s worker=%s error=%s execute_ms=%d total_ms=%d stdout_preview=%s stderr_preview=%s",
 				projectID, intent.ID, worker.Name, parseErr, executeMs, elapsedMs(taskStarted),
 				Preview(first.Stdout, logPreviewLimit), Preview(first.Stderr, logPreviewLimit))
-			return runExploreConcludeFallback(dispatch, client, manager, worker, driver, projectID, intent, exportYAML, session, lease, cancellation)
+			return runExploreConcludeFallback(dispatch, client, manager, worker, driver, project, intent, exportYAML, session, lease, cancellation)
 		}
 		if kind == "rejected" {
 			log.Warnf("explore rejected project=%s intent=%s worker=%s execute_ms=%d total_ms=%d stdout_preview=%s",
@@ -133,7 +134,7 @@ func RunExploreTask(
 		log.Warnf("explore timed out project=%s intent=%s worker=%s execute_ms=%d total_ms=%d stdout_preview=%s stderr_preview=%s",
 			projectID, intent.ID, worker.Name, executeMs, elapsedMs(taskStarted),
 			Preview(first.Stdout, logPreviewLimit), Preview(first.Stderr, logPreviewLimit))
-		return runExploreConcludeFallback(dispatch, client, manager, worker, driver, projectID, intent, exportYAML, session, lease, cancellation)
+		return runExploreConcludeFallback(dispatch, client, manager, worker, driver, project, intent, exportYAML, session, lease, cancellation)
 	}
 
 	log.Warnf("explore command failed project=%s intent=%s worker=%s code=%d execute_ms=%d total_ms=%d stdout_preview=%s stderr_preview=%s",
@@ -149,13 +150,14 @@ func runExploreConcludeFallback(
 	manager Backend,
 	worker *config.WorkerConfig,
 	driver workers.Driver,
-	projectID string,
+	project *protocol.ProjectDetail,
 	intent *protocol.Intent,
 	exportYAML string,
 	session *string,
 	lease *runtime.HeartbeatLease,
 	cancellation *runtime.TaskCancellation,
 ) string {
+	projectID := project.Project.ID
 	if !driver.SupportsConclude() || session == nil || *session == "" {
 		log.Infof("conclude fallback unavailable project=%s intent=%s worker=%s supports_conclude=%t has_session=%t",
 			projectID, intent.ID, worker.Name, driver.SupportsConclude(), session != nil)
@@ -177,7 +179,8 @@ func runExploreConcludeFallback(
 		return "failed"
 	}
 
-	containerName, err := manager.EnsureRunning(projectID)
+	networkPolicy := projectNetworkPolicy(dispatch, project, worker)
+	containerName, err := manager.EnsureRunning(projectID, networkPolicy)
 	if err != nil {
 		log.Errorf("conclude fallback ensure container failed project=%s error=%s", projectID, err)
 		BestEffortRelease(client, projectID, intent.ID, worker.Name)

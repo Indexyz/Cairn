@@ -34,6 +34,8 @@ interface ProjectsDialogsProps {
     goal: string;
     bootstrap: boolean;
     maxSteps: string;
+    networkAllowlistEnabled: boolean;
+    networkAllowlistText: string;
     hints: { id: number; content: string }[];
   };
   setNewForm: Dispatch<
@@ -43,6 +45,8 @@ interface ProjectsDialogsProps {
       goal: string;
       bootstrap: boolean;
       maxSteps: string;
+      networkAllowlistEnabled: boolean;
+      networkAllowlistText: string;
       hints: { id: number; content: string }[];
     }>
   >;
@@ -185,6 +189,41 @@ export function ProjectsDialogs(props: ProjectsDialogsProps) {
               />
               <FieldDescription>{t("projects.new.maxStepsHint")}</FieldDescription>
             </Field>
+            <div className="grid gap-2">
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border bg-muted/40 px-3 py-2.5">
+                <div className="grid gap-0.5">
+                  <span className="text-sm font-medium text-foreground">
+                    {t("projects.new.networkAllowlist")}
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    {t("projects.new.networkAllowlistHint")}
+                  </span>
+                </div>
+                <Switch
+                  checked={newForm.networkAllowlistEnabled}
+                  onCheckedChange={(checked) =>
+                    setNewForm((form) => ({ ...form, networkAllowlistEnabled: checked }))
+                  }
+                />
+              </label>
+              {newForm.networkAllowlistEnabled && (
+                <Field>
+                  <Textarea
+                    id="new-network-allowlist"
+                    className="font-mono text-xs"
+                    value={newForm.networkAllowlistText}
+                    onChange={(event) =>
+                      setNewForm((form) => ({ ...form, networkAllowlistText: event.target.value }))
+                    }
+                    placeholder={t("projects.new.networkAllowlistPlaceholder")}
+                    rows={4}
+                  />
+                  <FieldDescription>
+                    {t("projects.new.networkAllowlistFormatHint")}
+                  </FieldDescription>
+                </Field>
+              )}
+            </div>
             <div className="grid gap-2">
               <div className="flex items-center justify-between">
                 <Label>{t("projects.new.hints")}</Label>

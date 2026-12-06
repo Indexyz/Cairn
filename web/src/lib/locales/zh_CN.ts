@@ -60,6 +60,8 @@ const zh_CN: LocaleSchema = {
     },
     reasonRunning: "推理中 · {{worker}} · {{time}}",
     snapshot: "快照",
+    networkAllowlistActive: "已开启网络白名单",
+    networkAllowlistActiveCount: "已开启网络白名单（{{count}} 条规则）",
     fork: {
       action: "Fork",
       title: "Fork 项目",
@@ -92,6 +94,11 @@ const zh_CN: LocaleSchema = {
       maxSteps: "最大步数（可选）",
       maxStepsPlaceholder: "不限制",
       maxStepsHint: "限制可声明的意图数量。预算用尽且队列为空后，项目会被阻塞而不再继续探索。",
+      networkAllowlist: "网络白名单",
+      networkAllowlistHint: "在容器底层网络上限制 explore / reason 容器仅可访问白名单地址。",
+      networkAllowlistPlaceholder: "10.0.0.5\n192.168.1.0/24\n2001:db8::/32\ntarget.example.com\n*.internal.corp",
+      networkAllowlistFormatHint:
+        "每行一条（支持 IPv4、IPv6、CIDR、域名或 *.域名）。已配置的模型 API 与远程 MCP 地址会自动放行。",
       hints: "提示（可选）",
       hintPlaceholder: "提示内容",
       hintCreator: "提示作者：{{actor}}",
@@ -134,6 +141,10 @@ const zh_CN: LocaleSchema = {
       placeholder: "不限制",
       hint: "留空表示不限制。把上限调到当前步数以上会让已阻塞的项目恢复运行。",
     },
+    networkAllowlist: {
+      edit: "网络白名单",
+      activeTooltip: "已开启网络白名单（{{count}} 条规则）",
+    },
     replay: {
       start: "回放",
       label: "回放 {{current}} / {{total}}",
@@ -150,6 +161,8 @@ const zh_CN: LocaleSchema = {
     resume: "恢复",
     reopen: "重开",
     snapshot: "快照",
+    networkAllowlistActive: "已开启网络白名单",
+    networkAllowlistActiveCount: "已开启网络白名单（{{count}} 条规则）",
     fit: "适配画布",
     reasonRunning: "正在推理",
     heartbeat: "心跳 {{time}}",
@@ -241,6 +254,11 @@ const zh_CN: LocaleSchema = {
       rename: { title: "重命名项目" },
       reopen: { title: "重开项目", placeholder: "为什么这个项目其实没完成？" },
       remove: { title: "删除项目", body: "无法撤销。" },
+      networkAllowlist: {
+        title: "网络白名单",
+        description: "在容器底层网络层限制出站访问，变更会在下一次任务运行时生效。",
+        enable: "开启网络白名单",
+      },
     },
     toast: {
       intentDeclared: "意图已声明",
@@ -254,6 +272,7 @@ const zh_CN: LocaleSchema = {
       renamed: "项目已重命名",
       reopened: "项目已重开",
       maxSteps: "最大步数已保存",
+      networkAllowlist: "网络白名单已保存",
       deleted: "已删除 {{id}}",
     },
   },

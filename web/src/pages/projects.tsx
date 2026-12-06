@@ -62,6 +62,8 @@ export function useProjectsPage() {
     goal: "",
     bootstrap: true,
     maxSteps: "",
+    networkAllowlistEnabled: false,
+    networkAllowlistText: "",
     hints: [{ id: 0, content: "" }],
   });
 
@@ -162,12 +164,18 @@ export function useProjectsPage() {
   async function createProject() {
     try {
       const hints = newForm.hints.map((hint) => hint.content.trim()).filter(Boolean);
+      const allowlist = newForm.networkAllowlistText
+        .split(/[\n,]+/)
+        .map((entry) => entry.trim())
+        .filter(Boolean);
       const created = await api<ProjectDetail>("POST", "/projects", {
         title: newForm.title,
         origin: newForm.origin,
         goal: newForm.goal,
         bootstrap_enabled: newForm.bootstrap,
         max_steps: newForm.maxSteps.trim() ? Number(newForm.maxSteps) : null,
+        network_allowlist_enabled: newForm.networkAllowlistEnabled,
+        network_allowlist: allowlist,
         hints:
           hints.length > 0 ? hints.map((content) => ({ content, creator: actorName })) : undefined,
       });
@@ -178,6 +186,8 @@ export function useProjectsPage() {
         goal: "",
         bootstrap: true,
         maxSteps: "",
+        networkAllowlistEnabled: false,
+        networkAllowlistText: "",
         hints: [{ id: nextHintId.current++, content: "" }],
       });
       await load();

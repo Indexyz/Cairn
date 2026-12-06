@@ -66,13 +66,15 @@ type ProjectReason struct {
 
 // ProjectMeta is the project header.
 type ProjectMeta struct {
-	ID               string         `json:"id"`
-	Title            string         `json:"title"`
-	Status           string         `json:"status"`
-	BootstrapEnabled bool           `json:"bootstrap_enabled"`
-	MaxSteps         *int           `json:"max_steps"`
-	CreatedAt        string         `json:"created_at"`
-	Reason           *ProjectReason `json:"reason"`
+	ID                      string         `json:"id"`
+	Title                   string         `json:"title"`
+	Status                  string         `json:"status"`
+	BootstrapEnabled        bool           `json:"bootstrap_enabled"`
+	MaxSteps                *int           `json:"max_steps"`
+	NetworkAllowlistEnabled bool           `json:"network_allowlist_enabled"`
+	NetworkAllowlist        []string       `json:"network_allowlist"`
+	CreatedAt               string         `json:"created_at"`
+	Reason                  *ProjectReason `json:"reason"`
 }
 
 // ProjectSummary adds graph counters to a project.

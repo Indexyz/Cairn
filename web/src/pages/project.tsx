@@ -56,6 +56,9 @@ function useProjectPage() {
   const [reopenText, setReopenText] = useState("");
   const [maxStepsOpen, setMaxStepsOpen] = useState(false);
   const [maxStepsText, setMaxStepsText] = useState("");
+  const [networkAllowlistOpen, setNetworkAllowlistOpen] = useState(false);
+  const [networkAllowlistEnabled, setNetworkAllowlistEnabled] = useState(false);
+  const [networkAllowlistText, setNetworkAllowlistText] = useState("");
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<string | null>(null);
 
@@ -218,6 +221,7 @@ function useProjectPage() {
   const {
     setStatus,
     saveMaxSteps,
+    saveNetworkAllowlist,
     createIntent,
     heartbeatSelected,
     releaseSelected,
@@ -243,6 +247,8 @@ function useProjectPage() {
     renameText,
     reopenText,
     maxStepsText,
+    networkAllowlistEnabled,
+    networkAllowlistText,
     setIntentOpen,
     setIntentText,
     setConcludeTarget,
@@ -258,6 +264,7 @@ function useProjectPage() {
     setReopenText,
     setSnapshot,
     setMaxStepsOpen,
+    setNetworkAllowlistOpen,
   });
 
   const canActOnFacts = isRunnable && selectedFacts.length > 0 && !selectedFacts.includes("goal");
@@ -326,6 +333,9 @@ function useProjectPage() {
     setRenameText,
     setMaxStepsOpen,
     setMaxStepsText,
+    setNetworkAllowlistOpen,
+    setNetworkAllowlistEnabled,
+    setNetworkAllowlistText,
     setReopenOpen,
     setReopenText,
     setDeleteOpen,
@@ -341,6 +351,9 @@ function useProjectPage() {
     renameText,
     maxStepsOpen,
     maxStepsText,
+    networkAllowlistOpen,
+    networkAllowlistEnabled,
+    networkAllowlistText,
     reopenOpen,
     reopenText,
     deleteOpen,
@@ -368,6 +381,7 @@ function useProjectPage() {
     reopenProject,
     deleteProject,
     saveMaxSteps,
+    saveNetworkAllowlist,
     openSnapshot,
     concludeIntent,
     fit,

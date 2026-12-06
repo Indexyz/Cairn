@@ -14,7 +14,7 @@ func TestLocalBackendCreatesIsolatedProjectDir(t *testing.T) {
 	root := t.TempDir()
 	backend := NewLocalBackend(&config.LocalConfig{WorkspaceRoot: &root})
 
-	handle, err := backend.EnsureRunning("proj_001")
+	handle, err := backend.EnsureRunning("proj_001", nil)
 	if err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
@@ -35,7 +35,7 @@ func TestLocalBackendMergesHostEnvWithWorkerEnv(t *testing.T) {
 	t.Setenv("CAIRN_HOST_VAR", "host")
 	root := t.TempDir()
 	backend := NewLocalBackend(&config.LocalConfig{WorkspaceRoot: &root})
-	handle, _ := backend.EnsureRunning("proj_001")
+	handle, _ := backend.EnsureRunning("proj_001", nil)
 
 	process, err := backend.BuildExecProcess(handle, map[string]string{"CAIRN_WORKER_VAR": "worker"},
 		[]string{"/bin/sh", "-c", `printf "%s-%s" "$CAIRN_HOST_VAR" "$CAIRN_WORKER_VAR"`}, 10, 5)
@@ -70,7 +70,7 @@ func TestLocalBackendWriteTextFileWritesToHost(t *testing.T) {
 func TestLocalBackendKeepLeavesDirAndReportsNoCleanup(t *testing.T) {
 	root := t.TempDir()
 	backend := NewLocalBackend(&config.LocalConfig{WorkspaceRoot: &root, CompletedAction: config.LocalKeep})
-	handle, _ := backend.EnsureRunning("proj_001")
+	handle, _ := backend.EnsureRunning("proj_001", nil)
 
 	if backend.NeedsCompletedCleanup("proj_001") {
 		t.Fatal("keep should not need cleanup")
@@ -86,7 +86,7 @@ func TestLocalBackendKeepLeavesDirAndReportsNoCleanup(t *testing.T) {
 func TestLocalBackendRemoveDeletesDirOnCompletion(t *testing.T) {
 	root := t.TempDir()
 	backend := NewLocalBackend(&config.LocalConfig{WorkspaceRoot: &root, CompletedAction: config.LocalRemove})
-	handle, _ := backend.EnsureRunning("proj_001")
+	handle, _ := backend.EnsureRunning("proj_001", nil)
 
 	if !backend.NeedsCompletedCleanup("proj_001") {
 		t.Fatal("remove should need cleanup")
@@ -102,7 +102,7 @@ func TestLocalBackendRemoveDeletesDirOnCompletion(t *testing.T) {
 func TestLocalBackendStoppedCleanupIsNoop(t *testing.T) {
 	root := t.TempDir()
 	backend := NewLocalBackend(&config.LocalConfig{WorkspaceRoot: &root})
-	if _, err := backend.EnsureRunning("proj_001"); err != nil {
+	if _, err := backend.EnsureRunning("proj_001", nil); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
 
@@ -117,7 +117,7 @@ func TestLocalBackendStoppedCleanupIsNoop(t *testing.T) {
 func TestLocalBackendDefaultsWorkspaceToCwd(t *testing.T) {
 	backend := NewLocalBackend(nil)
 	cwd, _ := os.Getwd()
-	handle, err := backend.EnsureRunning("proj_default")
+	handle, err := backend.EnsureRunning("proj_default", nil)
 	if err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
@@ -155,7 +155,7 @@ workers:
 		t.Fatalf("common_env not merged: %v", worker.Env)
 	}
 	backend := NewLocalBackend(dispatch.Local)
-	handle, err := backend.EnsureRunning("proj_001")
+	handle, err := backend.EnsureRunning("proj_001", nil)
 	if err != nil {
 		t.Fatalf("ensure: %v", err)
 	}

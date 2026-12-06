@@ -11,6 +11,7 @@ import (
 
 	"github.com/Indexyz/Cairn/dispatcher/internal/config"
 	"github.com/Indexyz/Cairn/dispatcher/internal/logging"
+	"github.com/Indexyz/Cairn/dispatcher/internal/protocol"
 	"github.com/Indexyz/Cairn/dispatcher/internal/runtime"
 )
 
@@ -220,4 +221,15 @@ func writeMCPConfig(manager Backend, projectID, containerName string, worker *co
 			log.Warnf("write mcp config failed project=%s worker=%s path=%s error=%s", projectID, worker.Name, target, err)
 		}
 	}
+}
+
+func projectNetworkPolicy(dispatch *config.DispatchConfig, project *protocol.ProjectDetail, worker *config.WorkerConfig) *runtime.NetworkPolicy {
+	if project == nil || !project.Project.NetworkAllowlistEnabled {
+		return nil
+	}
+	var workers []config.WorkerConfig
+	if dispatch != nil {
+		workers = dispatch.Workers
+	}
+	return runtime.BuildEffectiveNetworkPolicy(true, project.Project.NetworkAllowlist, workers, worker)
 }

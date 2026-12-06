@@ -24,6 +24,7 @@ var openAPIPaths = map[string][]string{
 	"/api/projects/{project}/fork":                       {"post"},
 	"/api/projects/{project}/title":                      {"put"},
 	"/api/projects/{project}/max_steps":                  {"put"},
+	"/api/projects/{project}/network_allowlist":          {"put"},
 	"/api/projects/{project}/status":                     {"put"},
 	"/api/projects/{project}/reason/claim":               {"post"},
 	"/api/projects/{project}/reason/heartbeat":           {"post"},

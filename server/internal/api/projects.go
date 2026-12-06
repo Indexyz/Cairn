@@ -20,7 +20,7 @@ func (app *App) listProjects(w http.ResponseWriter, r *http.Request) error {
 			return 0, nil, err
 		}
 		rows, err := conn.QueryContext(ctx, `
-			SELECT p.id, p.title, p.status, p.bootstrap_enabled, p.max_steps, p.schedule_id, p.created_at,
+			SELECT p.id, p.title, p.status, p.bootstrap_enabled, p.max_steps, p.network_allowlist_enabled, p.network_allowlist, p.schedule_id, p.created_at,
 			       p.reason_worker, p.reason_trigger, p.reason_started_at, p.reason_last_heartbeat_at,
 			       (SELECT COUNT(*) FROM facts WHERE project_id = p.id),
 			       (SELECT COUNT(*) FROM intents WHERE project_id = p.id),
@@ -35,13 +35,14 @@ func (app *App) listProjects(w http.ResponseWriter, r *http.Request) error {
 		summaries := []domain.ProjectSummary{}
 		for rows.Next() {
 			row := &domain.ProjectRow{}
-			var bootstrap int
+			var bootstrap, allowlistEnabled int
+			var allowlistRaw string
 			var maxSteps sql.NullInt64
 			var scheduleID sql.NullString
 			var reasonWorker, reasonTrigger, reasonStarted, reasonHeartbeat sql.NullString
 			summary := domain.ProjectSummary{}
 			if err := rows.Scan(
-				&row.ID, &row.Title, &row.Status, &bootstrap, &maxSteps, &scheduleID, &row.CreatedAt,
+				&row.ID, &row.Title, &row.Status, &bootstrap, &maxSteps, &allowlistEnabled, &allowlistRaw, &scheduleID, &row.CreatedAt,
 				&reasonWorker, &reasonTrigger, &reasonStarted, &reasonHeartbeat,
 				&summary.FactCount, &summary.IntentCount, &summary.WorkingIntentCount,
 				&summary.UnclaimedIntentCount, &summary.HintCount,
@@ -49,6 +50,8 @@ func (app *App) listProjects(w http.ResponseWriter, r *http.Request) error {
 				return 0, nil, err
 			}
 			row.BootstrapEnabled = bootstrap != 0
+			row.NetworkAllowlistEnabled = allowlistEnabled != 0
+			row.NetworkAllowlist = domain.DecodeNetworkAllowlist(allowlistRaw)
 			if maxSteps.Valid {
 				value := int(maxSteps.Int64)
 				row.MaxSteps = &value
@@ -176,8 +179,8 @@ func (app *App) forkProject(w http.ResponseWriter, r *http.Request) error {
 			title = *body.Title
 		}
 		if _, err := conn.ExecContext(ctx,
-			"INSERT INTO projects (id, title, status, bootstrap_enabled, max_steps, created_at) VALUES (?, ?, 'active', ?, ?, ?)",
-			projectID, title, boolInt(source.BootstrapEnabled), source.MaxSteps, now); err != nil {
+			"INSERT INTO projects (id, title, status, bootstrap_enabled, max_steps, network_allowlist_enabled, network_allowlist, created_at) VALUES (?, ?, 'active', ?, ?, ?, ?, ?)",
+			projectID, title, boolInt(source.BootstrapEnabled), source.MaxSteps, boolInt(source.NetworkAllowlistEnabled), domain.EncodeNetworkAllowlist(source.NetworkAllowlist), now); err != nil {
 			return 0, nil, err
 		}
 		for _, id := range []string{"origin", "goal"} {
@@ -198,10 +201,15 @@ func (app *App) forkProject(w http.ResponseWriter, r *http.Request) error {
 			hints = append(hints, domain.Hint{ID: hintID, Content: hint.content, Creator: hint.creator, CreatedAt: now})
 		}
 		app.pendingNotify(ctx, conn, "project_created", projectID, title, "")
+		allowlist := append([]string(nil), source.NetworkAllowlist...)
+		if allowlist == nil {
+			allowlist = []string{}
+		}
 		return http.StatusCreated, domain.ProjectDetail{
 			Project: domain.ProjectMeta{
 				ID: projectID, Title: title, Status: "active", BootstrapEnabled: source.BootstrapEnabled,
-				MaxSteps: source.MaxSteps, CreatedAt: now,
+				MaxSteps: source.MaxSteps, NetworkAllowlistEnabled: source.NetworkAllowlistEnabled,
+				NetworkAllowlist: allowlist, CreatedAt: now,
 			},
 			Facts:   []domain.Fact{{ID: "origin", Description: facts["origin"]}, {ID: "goal", Description: facts["goal"]}},
 			Intents: []domain.Intent{},
@@ -343,6 +351,36 @@ func (app *App) updateProjectMaxSteps(w http.ResponseWriter, r *http.Request) er
 				event = "project_resumed"
 			}
 			app.pendingNotify(ctx, conn, event, projectID, updated.Title, "")
+		}
+		return http.StatusOK, domain.ProjectMetaFromRow(updated), nil
+	})
+}
+
+func (app *App) updateProjectNetworkAllowlist(w http.ResponseWriter, r *http.Request) error {
+	var body domain.UpdateProjectNetworkAllowlistRequest
+	if err := decodeBody(r, &body); err != nil {
+		return err
+	}
+	if validation := body.Validate(); validation != nil {
+		return validation
+	}
+	return app.tx(w, r, func(ctx context.Context, conn *sql.Conn) (int, any, error) {
+		projectID := r.PathValue("project")
+		row, err := domain.GetProjectOr404(ctx, conn, projectID)
+		if err != nil {
+			return 0, nil, err
+		}
+		if row.Status == "completed" {
+			return 0, nil, domain.Conflict("Completed projects cannot change network_allowlist")
+		}
+		if _, err := conn.ExecContext(ctx,
+			"UPDATE projects SET network_allowlist_enabled = ?, network_allowlist = ? WHERE id = ?",
+			boolInt(body.Enabled), domain.EncodeNetworkAllowlist(body.Allowlist), projectID); err != nil {
+			return 0, nil, err
+		}
+		updated, err := domain.GetProjectOr404(ctx, conn, projectID)
+		if err != nil {
+			return 0, nil, err
 		}
 		return http.StatusOK, domain.ProjectMetaFromRow(updated), nil
 	})

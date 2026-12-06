@@ -28,7 +28,7 @@ type ExecProcess interface {
 // and LocalBackend (host subprocesses, one working directory per project).
 type Backend interface {
 	ContainerName(projectID string) string
-	EnsureRunning(projectID string) (string, error)
+	EnsureRunning(projectID string, policy *NetworkPolicy) (string, error)
 	WorkspacePath(projectID string) string
 	BuildExecProcess(containerName string, env map[string]string, command []string, timeoutSeconds int, killAfterSeconds int) (ExecProcess, error)
 	WriteTextFile(containerName, path, content string) error

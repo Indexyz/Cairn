@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { FileCode2, GitFork, Pencil, RotateCcw, Square, Trash2 } from "lucide-react";
+import { FileCode2, GitFork, Pencil, RotateCcw, Shield, Square, Trash2 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -45,13 +45,31 @@ export function ProjectRow({
         {project.id}
       </TableCell>
       <TableCell className="max-w-72">
-        <Link
-          to={`/projects/${project.id}`}
-          className="block truncate font-medium text-foreground underline-offset-4 hover:underline"
-          title={project.title}
-        >
-          {project.title}
-        </Link>
+        <div className="flex items-center gap-1.5">
+          <Link
+            to={`/projects/${project.id}`}
+            className="block truncate font-medium text-foreground underline-offset-4 hover:underline"
+            title={project.title}
+          >
+            {project.title}
+          </Link>
+          {project.network_allowlist_enabled && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <span className="inline-flex shrink-0 items-center text-info-foreground" />
+                }
+              >
+                <Shield className="size-3.5" aria-label={t("projects.networkAllowlistActive")} />
+              </TooltipTrigger>
+              <TooltipPopup>
+                {t("projects.networkAllowlistActiveCount", {
+                  count: project.network_allowlist?.length ?? 0,
+                })}
+              </TooltipPopup>
+            </Tooltip>
+          )}
+        </div>
         {project.reason && (
           <p className="truncate text-[11px] text-info-foreground">
             {t("projects.reasonRunning", {

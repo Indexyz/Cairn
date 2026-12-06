@@ -21,6 +21,8 @@ interface Options {
   renameText: string;
   reopenText: string;
   maxStepsText: string;
+  networkAllowlistEnabled: boolean;
+  networkAllowlistText: string;
   setIntentOpen: Dispatch<SetStateAction<boolean>>;
   setIntentText: Dispatch<SetStateAction<string>>;
   setConcludeTarget: Dispatch<SetStateAction<Intent | null>>;
@@ -36,6 +38,7 @@ interface Options {
   setReopenText: Dispatch<SetStateAction<string>>;
   setSnapshot: Dispatch<SetStateAction<string | null>>;
   setMaxStepsOpen: Dispatch<SetStateAction<boolean>>;
+  setNetworkAllowlistOpen: Dispatch<SetStateAction<boolean>>;
 }
 
 export function useProjectActions(options: Options) {
@@ -54,6 +57,8 @@ export function useProjectActions(options: Options) {
     renameText,
     reopenText,
     maxStepsText,
+    networkAllowlistEnabled,
+    networkAllowlistText,
     setIntentOpen,
     setIntentText,
     setConcludeTarget,
@@ -69,6 +74,7 @@ export function useProjectActions(options: Options) {
     setReopenText,
     setSnapshot,
     setMaxStepsOpen,
+    setNetworkAllowlistOpen,
   } = options;
   const { t } = useTranslation();
   const toast = useToast();
@@ -92,6 +98,24 @@ export function useProjectActions(options: Options) {
       setMaxStepsOpen(false);
       await load(projectId);
       toast.show(t("project.toast.maxSteps"));
+    } catch (error) {
+      toast.show((error as Error).message, "error");
+    }
+  }
+
+  async function saveNetworkAllowlist() {
+    try {
+      const allowlist = networkAllowlistText
+        .split(/[\n,]+/)
+        .map((entry) => entry.trim())
+        .filter(Boolean);
+      await api("PUT", `/projects/${projectId}/network_allowlist`, {
+        enabled: networkAllowlistEnabled,
+        allowlist,
+      });
+      setNetworkAllowlistOpen(false);
+      await load(projectId);
+      toast.show(t("project.toast.networkAllowlist"));
     } catch (error) {
       toast.show((error as Error).message, "error");
     }
@@ -234,6 +258,7 @@ export function useProjectActions(options: Options) {
   return {
     setStatus,
     saveMaxSteps,
+    saveNetworkAllowlist,
     createIntent,
     heartbeatSelected,
     releaseSelected,

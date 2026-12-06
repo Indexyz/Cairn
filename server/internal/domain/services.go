@@ -3,6 +3,7 @@ package domain
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 )
@@ -160,29 +161,53 @@ func NextHintID(ctx context.Context, conn *sql.Conn, projectID string) (string, 
 
 // ProjectRow is a projects table row.
 type ProjectRow struct {
-	ID                  string
-	Title               string
-	Status              string
-	BootstrapEnabled    bool
-	MaxSteps            *int
-	ScheduleID          *string
-	CreatedAt           string
-	ReasonWorker        *string
-	ReasonTrigger       *string
-	ReasonStartedAt     *string
-	ReasonLastHeartbeat *string
+	ID                      string
+	Title                   string
+	Status                  string
+	BootstrapEnabled        bool
+	MaxSteps                *int
+	NetworkAllowlistEnabled bool
+	NetworkAllowlist        []string
+	ScheduleID              *string
+	CreatedAt               string
+	ReasonWorker            *string
+	ReasonTrigger           *string
+	ReasonStartedAt         *string
+	ReasonLastHeartbeat     *string
 }
 
-const projectColumns = "id, title, status, bootstrap_enabled, max_steps, schedule_id, created_at, reason_worker, reason_trigger, reason_started_at, reason_last_heartbeat_at"
+const projectColumns = "id, title, status, bootstrap_enabled, max_steps, network_allowlist_enabled, network_allowlist, schedule_id, created_at, reason_worker, reason_trigger, reason_started_at, reason_last_heartbeat_at"
+
+// DecodeNetworkAllowlist parses the JSON allowlist column into a non-nil slice.
+func DecodeNetworkAllowlist(raw string) []string {
+	var list []string
+	if err := json.Unmarshal([]byte(raw), &list); err != nil || list == nil {
+		return []string{}
+	}
+	return list
+}
+
+// EncodeNetworkAllowlist serializes an allowlist slice to JSON.
+func EncodeNetworkAllowlist(list []string) string {
+	if len(list) == 0 {
+		return "[]"
+	}
+	encoded, err := json.Marshal(list)
+	if err != nil {
+		return "[]"
+	}
+	return string(encoded)
+}
 
 func scanProject(scanner interface{ Scan(...any) error }) (*ProjectRow, error) {
 	row := &ProjectRow{}
-	var bootstrap int
+	var bootstrap, allowlistEnabled int
+	var allowlistRaw string
 	var maxSteps sql.NullInt64
 	var scheduleID sql.NullString
 	var reasonWorker, reasonTrigger, reasonStarted, reasonHeartbeat sql.NullString
 	if err := scanner.Scan(
-		&row.ID, &row.Title, &row.Status, &bootstrap, &maxSteps, &scheduleID, &row.CreatedAt,
+		&row.ID, &row.Title, &row.Status, &bootstrap, &maxSteps, &allowlistEnabled, &allowlistRaw, &scheduleID, &row.CreatedAt,
 		&reasonWorker, &reasonTrigger, &reasonStarted, &reasonHeartbeat,
 	); err != nil {
 		return nil, err
@@ -192,6 +217,8 @@ func scanProject(scanner interface{ Scan(...any) error }) (*ProjectRow, error) {
 		row.ScheduleID = &value
 	}
 	row.BootstrapEnabled = bootstrap != 0
+	row.NetworkAllowlistEnabled = allowlistEnabled != 0
+	row.NetworkAllowlist = DecodeNetworkAllowlist(allowlistRaw)
 	if maxSteps.Valid {
 		value := int(maxSteps.Int64)
 		row.MaxSteps = &value
@@ -493,9 +520,14 @@ func ProjectReasonFromRow(row *ProjectRow) *ProjectReason {
 
 // ProjectMetaFromRow renders the project header.
 func ProjectMetaFromRow(row *ProjectRow) ProjectMeta {
+	allowlist := row.NetworkAllowlist
+	if allowlist == nil {
+		allowlist = []string{}
+	}
 	return ProjectMeta{
 		ID: row.ID, Title: row.Title, Status: row.Status, BootstrapEnabled: row.BootstrapEnabled,
-		MaxSteps: row.MaxSteps, ScheduleID: row.ScheduleID, CreatedAt: row.CreatedAt, Reason: ProjectReasonFromRow(row),
+		MaxSteps: row.MaxSteps, NetworkAllowlistEnabled: row.NetworkAllowlistEnabled, NetworkAllowlist: allowlist,
+		ScheduleID: row.ScheduleID, CreatedAt: row.CreatedAt, Reason: ProjectReasonFromRow(row),
 	}
 }
 

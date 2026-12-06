@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 
 export interface ProjectDialogsProps {
@@ -56,6 +57,14 @@ export interface ProjectDialogsProps {
   maxStepsText: string;
   onMaxStepsText: (value: string) => void;
   onSaveMaxSteps: () => void;
+
+  networkAllowlistOpen: boolean;
+  onNetworkAllowlistOpenChange: (open: boolean) => void;
+  networkAllowlistEnabled: boolean;
+  onNetworkAllowlistEnabled: (value: boolean) => void;
+  networkAllowlistText: string;
+  onNetworkAllowlistText: (value: string) => void;
+  onSaveNetworkAllowlist: () => void;
 
   reopenOpen: boolean;
   onReopenOpenChange: (open: boolean) => void;
@@ -258,6 +267,46 @@ export function ProjectDialogs(props: ProjectDialogsProps) {
         onCancel={() => props.onDeleteOpenChange(false)}
         onConfirm={props.onDelete}
       />
+
+      <Dialog
+        open={props.networkAllowlistOpen}
+        onOpenChange={props.onNetworkAllowlistOpenChange}
+      >
+        <DialogPopup className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{t("project.dialogs.networkAllowlist.title")}</DialogTitle>
+            <DialogDescription>
+              {t("project.dialogs.networkAllowlist.description")}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogPanel className="grid gap-3">
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border bg-muted/40 px-3 py-2.5">
+              <span className="text-sm font-medium text-foreground">
+                {t("project.dialogs.networkAllowlist.enable")}
+              </span>
+              <Switch
+                checked={props.networkAllowlistEnabled}
+                onCheckedChange={props.onNetworkAllowlistEnabled}
+              />
+            </label>
+            <Field>
+              <Textarea
+                className="font-mono text-xs"
+                value={props.networkAllowlistText}
+                onChange={(event) => props.onNetworkAllowlistText(event.target.value)}
+                placeholder={t("projects.new.networkAllowlistPlaceholder")}
+                rows={5}
+                disabled={!props.networkAllowlistEnabled}
+              />
+              <FieldDescription>{t("projects.new.networkAllowlistFormatHint")}</FieldDescription>
+            </Field>
+          </DialogPanel>
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline" />}>{t("common.cancel")}</DialogClose>
+            <Button onClick={props.onSaveNetworkAllowlist}>{t("common.save")}</Button>
+          </DialogFooter>
+        </DialogPopup>
+      </Dialog>
 
       <Dialog
         open={props.snapshot !== null}

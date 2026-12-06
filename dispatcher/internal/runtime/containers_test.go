@@ -229,7 +229,7 @@ func TestEnsureRunningPassesConfiguredPlatformAndName(t *testing.T) {
 	manager.config.Platform = &platform
 	manager.config.CompletedAction = config.CompletedStop
 
-	if _, err := manager.EnsureRunning("proj_001"); err != nil {
+	if _, err := manager.EnsureRunning("proj_001", nil); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
 	if api.createdName != "cairn-dispatch-proj_001" {

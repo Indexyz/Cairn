@@ -50,7 +50,10 @@ func (backend *LocalBackend) ContainerName(projectID string) string {
 }
 
 // EnsureRunning creates the project directory.
-func (backend *LocalBackend) EnsureRunning(projectID string) (string, error) {
+func (backend *LocalBackend) EnsureRunning(projectID string, policy *NetworkPolicy) (string, error) {
+	if policy != nil && policy.Enabled {
+		localLog.Warnf("network allowlist is enabled on project=%s but local execution mode cannot enforce container network isolation", projectID)
+	}
 	directory := backend.projectDir(projectID)
 	if err := os.MkdirAll(directory, 0o755); err != nil {
 		return "", err

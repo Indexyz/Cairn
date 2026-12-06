@@ -81,6 +81,7 @@ func (app *App) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/projects/{project}", app.handle(app.deleteProject))
 	mux.HandleFunc("PUT /api/projects/{project}/title", app.handle(app.updateProjectTitle))
 	mux.HandleFunc("PUT /api/projects/{project}/max_steps", app.handle(app.updateProjectMaxSteps))
+	mux.HandleFunc("PUT /api/projects/{project}/network_allowlist", app.handle(app.updateProjectNetworkAllowlist))
 	mux.HandleFunc("PUT /api/projects/{project}/status", app.handle(app.updateProjectStatus))
 	mux.HandleFunc("POST /api/projects/{project}/reason/claim", app.handle(app.claimReason))
 	mux.HandleFunc("POST /api/projects/{project}/reason/heartbeat", app.handle(app.heartbeatReason))

@@ -37,7 +37,7 @@ func RunBootstrapTask(
 	lease.Start()
 	defer lease.Stop()
 
-	containerName, err := manager.EnsureRunning(projectID)
+	containerName, err := manager.EnsureRunning(projectID, projectNetworkPolicy(dispatch, project, worker))
 	if err != nil {
 		log.Errorf("bootstrap ensure container failed project=%s error=%s", projectID, err)
 		BestEffortRelease(client, projectID, intent.ID, worker.Name)
@@ -168,7 +168,7 @@ func runBootstrapConcludeFallback(
 		return "failed"
 	}
 
-	containerName, err := manager.EnsureRunning(projectID)
+	containerName, err := manager.EnsureRunning(projectID, projectNetworkPolicy(dispatch, project, worker))
 	if err != nil {
 		log.Errorf("bootstrap conclude fallback ensure container failed project=%s error=%s", projectID, err)
 		BestEffortRelease(client, projectID, intent.ID, worker.Name)

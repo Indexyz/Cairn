@@ -41,6 +41,8 @@ var schema = []string{
 		status TEXT NOT NULL DEFAULT 'active',
 		bootstrap_enabled INTEGER NOT NULL DEFAULT 1,
 		max_steps INTEGER,
+		network_allowlist_enabled INTEGER NOT NULL DEFAULT 0,
+		network_allowlist TEXT NOT NULL DEFAULT '[]',
 		created_at TEXT NOT NULL,
 		reason_worker TEXT,
 		reason_trigger TEXT,
@@ -210,6 +212,16 @@ func (db *DB) migrate(ctx context.Context) error {
 		}
 		if !columns["schedule_id"] {
 			if _, err := conn.ExecContext(ctx, "ALTER TABLE projects ADD COLUMN schedule_id TEXT REFERENCES schedules(id) ON DELETE SET NULL"); err != nil {
+				return err
+			}
+		}
+		if !columns["network_allowlist_enabled"] {
+			if _, err := conn.ExecContext(ctx, "ALTER TABLE projects ADD COLUMN network_allowlist_enabled INTEGER NOT NULL DEFAULT 0"); err != nil {
+				return err
+			}
+		}
+		if !columns["network_allowlist"] {
+			if _, err := conn.ExecContext(ctx, "ALTER TABLE projects ADD COLUMN network_allowlist TEXT NOT NULL DEFAULT '[]'"); err != nil {
 				return err
 			}
 		}

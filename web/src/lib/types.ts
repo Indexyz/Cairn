@@ -65,6 +65,8 @@ export interface ProjectMeta {
   status: ProjectStatus;
   bootstrap_enabled: boolean;
   max_steps: number | null;
+  network_allowlist_enabled: boolean;
+  network_allowlist: string[];
   schedule_id: string | null;
   created_at: string;
   reason: ProjectReason | null;

@@ -25,6 +25,8 @@ function project(intents: Intent[]): ProjectDetail {
       status: "active",
       bootstrap_enabled: false,
       max_steps: null,
+      network_allowlist_enabled: false,
+      network_allowlist: [],
       schedule_id: null,
       created_at: "2026-01-01T00:00:00Z",
       reason: null,

@@ -38,7 +38,7 @@ func RunReasonTask(
 		BestEffortReleaseReason(client, projectID, worker.Name)
 	}()
 
-	containerName, err := manager.EnsureRunning(projectID)
+	containerName, err := manager.EnsureRunning(projectID, projectNetworkPolicy(dispatch, project, worker))
 	if err != nil {
 		log.Errorf("reason ensure container failed project=%s error=%s", projectID, err)
 		return "failed"

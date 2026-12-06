@@ -33,7 +33,7 @@ type fakeBackend struct {
 
 func (*fakeBackend) WorkspacePath(projectID string) string { return "/workspace/" + projectID }
 
-func (backend *fakeBackend) EnsureRunning(projectID string) (string, error) {
+func (backend *fakeBackend) EnsureRunning(projectID string, _ *runtime.NetworkPolicy) (string, error) {
 	return "container-" + projectID, nil
 }
 

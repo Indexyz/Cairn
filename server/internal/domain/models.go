@@ -104,14 +104,16 @@ type ProjectReason struct {
 
 // ProjectMeta is the project header.
 type ProjectMeta struct {
-	ID               string         `json:"id"`
-	Title            string         `json:"title"`
-	Status           string         `json:"status"`
-	BootstrapEnabled bool           `json:"bootstrap_enabled"`
-	MaxSteps         *int           `json:"max_steps"`
-	ScheduleID       *string        `json:"schedule_id"`
-	CreatedAt        string         `json:"created_at"`
-	Reason           *ProjectReason `json:"reason"`
+	ID                      string         `json:"id"`
+	Title                   string         `json:"title"`
+	Status                  string         `json:"status"`
+	BootstrapEnabled        bool           `json:"bootstrap_enabled"`
+	MaxSteps                *int           `json:"max_steps"`
+	NetworkAllowlistEnabled bool           `json:"network_allowlist_enabled"`
+	NetworkAllowlist        []string       `json:"network_allowlist"`
+	ScheduleID              *string        `json:"schedule_id"`
+	CreatedAt               string         `json:"created_at"`
+	Reason                  *ProjectReason `json:"reason"`
 }
 
 // ProjectSummary adds graph counters.
@@ -358,12 +360,14 @@ type CreateHintInline struct {
 
 // CreateProjectRequest creates a project.
 type CreateProjectRequest struct {
-	Title            string              `json:"title"`
-	Origin           string              `json:"origin"`
-	Goal             string              `json:"goal"`
-	BootstrapEnabled *bool               `json:"bootstrap_enabled"`
-	MaxSteps         *int                `json:"max_steps"`
-	Hints            *[]CreateHintInline `json:"hints"`
+	Title                   string              `json:"title"`
+	Origin                  string              `json:"origin"`
+	Goal                    string              `json:"goal"`
+	BootstrapEnabled        *bool               `json:"bootstrap_enabled"`
+	MaxSteps                *int                `json:"max_steps"`
+	NetworkAllowlistEnabled *bool               `json:"network_allowlist_enabled"`
+	NetworkAllowlist        []string            `json:"network_allowlist"`
+	Hints                   *[]CreateHintInline `json:"hints"`
 }
 
 // Validate trims and checks the project payload.
@@ -379,6 +383,11 @@ func (request *CreateProjectRequest) Validate() *ValidationError {
 	if request.MaxSteps != nil && *request.MaxSteps < 1 {
 		return fieldError("max_steps", "Input should be greater than or equal to 1", *request.MaxSteps)
 	}
+	normalized, validation := NormalizeNetworkAllowlist(request.NetworkAllowlist)
+	if validation != nil {
+		return validation
+	}
+	request.NetworkAllowlist = normalized
 	if request.Hints != nil {
 		for index := range *request.Hints {
 			hint := &(*request.Hints)[index]
@@ -398,6 +407,11 @@ func (request *CreateProjectRequest) Validate() *ValidationError {
 // BootstrapValue defaults a missing bootstrap flag to true.
 func (request *CreateProjectRequest) BootstrapValue() bool {
 	return request.BootstrapEnabled == nil || *request.BootstrapEnabled
+}
+
+// NetworkAllowlistEnabledValue defaults a missing flag to false.
+func (request *CreateProjectRequest) NetworkAllowlistEnabledValue() bool {
+	return request.NetworkAllowlistEnabled != nil && *request.NetworkAllowlistEnabled
 }
 
 // ForkProjectRequest optionally renames the fork and picks which hints to copy.
@@ -574,6 +588,22 @@ func (request *UpdateProjectMaxStepsRequest) Validate() *ValidationError {
 	if request.MaxSteps != nil && *request.MaxSteps < 1 {
 		return fieldError("max_steps", "Input should be greater than or equal to 1", *request.MaxSteps)
 	}
+	return nil
+}
+
+// UpdateProjectNetworkAllowlistRequest updates a project's container network allowlist.
+type UpdateProjectNetworkAllowlistRequest struct {
+	Enabled   bool     `json:"enabled"`
+	Allowlist []string `json:"allowlist"`
+}
+
+// Validate normalizes and checks each allowlist entry.
+func (request *UpdateProjectNetworkAllowlistRequest) Validate() *ValidationError {
+	normalized, validation := NormalizeNetworkAllowlist(request.Allowlist)
+	if validation != nil {
+		return validation
+	}
+	request.Allowlist = normalized
 	return nil
 }
 

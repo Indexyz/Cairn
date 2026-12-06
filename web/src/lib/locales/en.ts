@@ -58,6 +58,8 @@ const en = {
     },
     reasonRunning: "Reasoning · {{worker}} · {{time}}",
     snapshot: "Snapshot",
+    networkAllowlistActive: "Network allowlist enabled",
+    networkAllowlistActiveCount: "Network allowlist enabled ({{count}} rules)",
     fork: {
       action: "Fork",
       title: "Fork project",
@@ -91,6 +93,12 @@ const en = {
       maxStepsPlaceholder: "Unlimited",
       maxStepsHint:
         "Caps declared intents. Once the budget is spent and the queue is empty, the project blocks instead of exploring further.",
+      networkAllowlist: "Network allowlist",
+      networkAllowlistHint:
+        "Restrict explore / reason container egress at the container network layer.",
+      networkAllowlistPlaceholder: "10.0.0.5\n192.168.1.0/24\n2001:db8::/32\ntarget.example.com\n*.internal.corp",
+      networkAllowlistFormatHint:
+        "One per line (IPv4, IPv6, CIDR, domain or *.domain). Configured LLM API and remote MCP endpoints are allowed automatically.",
       hints: "Hints (optional)",
       hintPlaceholder: "Hint content",
       hintCreator: "Hint creator: {{actor}}",
@@ -133,6 +141,10 @@ const en = {
       placeholder: "Unlimited",
       hint: "Leave empty for no limit. Raising the limit above the current step count resumes a blocked project.",
     },
+    networkAllowlist: {
+      edit: "Network allowlist",
+      activeTooltip: "Network allowlist enabled ({{count}} rules)",
+    },
     replay: {
       start: "Replay",
       label: "Replay {{current}} / {{total}}",
@@ -149,6 +161,8 @@ const en = {
     resume: "Resume",
     reopen: "Reopen",
     snapshot: "Snapshot",
+    networkAllowlistActive: "Network allowlist enabled",
+    networkAllowlistActiveCount: "Network allowlist enabled ({{count}} rules)",
     fit: "Fit graph",
     reasonRunning: "Reason running",
     heartbeat: "Heartbeat {{time}}",
@@ -240,6 +254,12 @@ const en = {
       rename: { title: "Rename project" },
       reopen: { title: "Reopen project", placeholder: "Why is this project not actually complete?" },
       remove: { title: "Delete project", body: "This cannot be undone." },
+      networkAllowlist: {
+        title: "Network allowlist",
+        description:
+          "Restrict container egress at the underlying network layer. Changes apply on the next task run.",
+        enable: "Enable network allowlist",
+      },
     },
     toast: {
       intentDeclared: "Intent declared",
@@ -253,6 +273,7 @@ const en = {
       renamed: "Project renamed",
       reopened: "Project reopened",
       maxSteps: "Max steps saved",
+      networkAllowlist: "Network allowlist saved",
       deleted: "Deleted {{id}}",
     },
   },

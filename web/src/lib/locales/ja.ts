@@ -60,6 +60,8 @@ const ja: LocaleSchema = {
     },
     reasonRunning: "推論中 · {{worker}} · {{time}}",
     snapshot: "スナップショット",
+    networkAllowlistActive: "ネットワーク許可リスト有効",
+    networkAllowlistActiveCount: "ネットワーク許可リスト有効（{{count}} 件）",
     fork: {
       action: "フォーク",
       title: "プロジェクトをフォーク",
@@ -92,6 +94,11 @@ const ja: LocaleSchema = {
       maxSteps: "最大ステップ数（任意）",
       maxStepsPlaceholder: "無制限",
       maxStepsHint: "宣言できる意図数を制限します。予算を使い切りキューが空になると、探索を続けずプロジェクトはブロックされます。",
+      networkAllowlist: "ネットワーク許可リスト",
+      networkAllowlistHint: "explore / reason コンテナの通信先をコンテナネットワーク層で制限します。",
+      networkAllowlistPlaceholder: "10.0.0.5\n192.168.1.0/24\n2001:db8::/32\ntarget.example.com\n*.internal.corp",
+      networkAllowlistFormatHint:
+        "1 行に 1 件（IPv4、IPv6、CIDR、ドメイン、*.ドメイン）。設定済みの LLM API とリモート MCP は自動で許可されます。",
       hints: "ヒント（任意）",
       hintPlaceholder: "ヒントの内容",
       hintCreator: "ヒントの作成者: {{actor}}",
@@ -134,6 +141,10 @@ const ja: LocaleSchema = {
       placeholder: "無制限",
       hint: "空欄なら無制限。現在のステップ数より上に引き上げると、ブロックされたプロジェクトは再開します。",
     },
+    networkAllowlist: {
+      edit: "ネットワーク許可リスト",
+      activeTooltip: "ネットワーク許可リスト有効（{{count}} 件）",
+    },
     replay: {
       start: "リプレイ",
       label: "リプレイ {{current}} / {{total}}",
@@ -150,6 +161,8 @@ const ja: LocaleSchema = {
     resume: "再開",
     reopen: "再開",
     snapshot: "スナップショット",
+    networkAllowlistActive: "ネットワーク許可リスト有効",
+    networkAllowlistActiveCount: "ネットワーク許可リスト有効（{{count}} 件）",
     fit: "全体を表示",
     reasonRunning: "推論中",
     heartbeat: "ハートビート {{time}}",
@@ -241,6 +254,11 @@ const ja: LocaleSchema = {
       rename: { title: "プロジェクト名を変更" },
       reopen: { title: "プロジェクトを再開", placeholder: "なぜ未完了と言えるのですか？" },
       remove: { title: "プロジェクトを削除", body: "元に戻せません。" },
+      networkAllowlist: {
+        title: "ネットワーク許可リスト",
+        description: "コンテナのネットワーク層で通信先を制限します。変更は次回のタスク実行時に反映されます。",
+        enable: "ネットワーク許可リストを有効にする",
+      },
     },
     toast: {
       intentDeclared: "意図を宣言しました",
@@ -254,6 +272,7 @@ const ja: LocaleSchema = {
       renamed: "プロジェクト名を変更しました",
       reopened: "プロジェクトを再開しました",
       maxSteps: "最大ステップ数を保存しました",
+      networkAllowlist: "ネットワーク許可リストを保存しました",
       deleted: "{{id}} を削除しました",
     },
   },

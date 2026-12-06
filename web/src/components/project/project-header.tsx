@@ -9,6 +9,7 @@ import {
   Pencil,
   Play,
   RotateCcw,
+  Shield,
   Square,
   Trash2,
 } from "lucide-react";
@@ -51,6 +52,7 @@ export interface ProjectHeaderProps {
   };
   onRename: () => void;
   onEditMaxSteps: () => void;
+  onEditNetworkAllowlist: () => void;
   onStartReplay: () => void;
   onToggleReplay: () => void;
   onRestartReplay: () => void;
@@ -67,6 +69,7 @@ export function ProjectHeader({
   replay,
   onRename,
   onEditMaxSteps,
+  onEditNetworkAllowlist,
   onStartReplay,
   onToggleReplay,
   onRestartReplay,
@@ -141,22 +144,51 @@ export function ProjectHeader({
       </span>
 
       {status !== "completed" && !replay.active && (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                title={t("project.maxSteps.edit")}
-                aria-label={t("project.maxSteps.edit")}
-                onClick={onEditMaxSteps}
+        <>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  title={t("project.maxSteps.edit")}
+                  aria-label={t("project.maxSteps.edit")}
+                  onClick={onEditMaxSteps}
+                />
+              }
+            >
+              <Gauge className="size-3.5" />
+            </TooltipTrigger>
+            <TooltipPopup>{t("project.maxSteps.edit")}</TooltipPopup>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant={project.project.network_allowlist_enabled ? "secondary" : "ghost"}
+                  size="icon-xs"
+                  title={t("project.networkAllowlist.edit")}
+                  aria-label={t("project.networkAllowlist.edit")}
+                  onClick={onEditNetworkAllowlist}
+                />
+              }
+            >
+              <Shield
+                className={cn(
+                  "size-3.5",
+                  project.project.network_allowlist_enabled && "text-info-foreground",
+                )}
               />
-            }
-          >
-            <Gauge className="size-3.5" />
-          </TooltipTrigger>
-          <TooltipPopup>{t("project.maxSteps.edit")}</TooltipPopup>
-        </Tooltip>
+            </TooltipTrigger>
+            <TooltipPopup>
+              {project.project.network_allowlist_enabled
+                ? t("project.networkAllowlist.activeTooltip", {
+                    count: project.project.network_allowlist?.length ?? 0,
+                  })
+                : t("project.networkAllowlist.edit")}
+            </TooltipPopup>
+          </Tooltip>
+        </>
       )}
 
       {maxSteps !== null && (

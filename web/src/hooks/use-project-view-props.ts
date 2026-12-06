@@ -51,6 +51,9 @@ export interface ViewContext {
   setRenameText: Dispatch<SetStateAction<string>>;
   setMaxStepsOpen: Dispatch<SetStateAction<boolean>>;
   setMaxStepsText: Dispatch<SetStateAction<string>>;
+  setNetworkAllowlistOpen: Dispatch<SetStateAction<boolean>>;
+  setNetworkAllowlistEnabled: Dispatch<SetStateAction<boolean>>;
+  setNetworkAllowlistText: Dispatch<SetStateAction<string>>;
   setReopenOpen: Dispatch<SetStateAction<boolean>>;
   setReopenText: Dispatch<SetStateAction<string>>;
   setDeleteOpen: Dispatch<SetStateAction<boolean>>;
@@ -66,6 +69,9 @@ export interface ViewContext {
   renameText: string;
   maxStepsOpen: boolean;
   maxStepsText: string;
+  networkAllowlistOpen: boolean;
+  networkAllowlistEnabled: boolean;
+  networkAllowlistText: string;
   reopenOpen: boolean;
   reopenText: string;
   deleteOpen: boolean;
@@ -93,6 +99,7 @@ export interface ViewContext {
   reopenProject: () => void;
   deleteProject: () => void;
   saveMaxSteps: () => void;
+  saveNetworkAllowlist: () => void;
   openSnapshot: () => void;
   concludeIntent: () => void;
   fit: () => void;
@@ -109,6 +116,11 @@ export function useHeaderProps(ctx: ViewContext): ProjectHeaderProps {
     onEditMaxSteps: () => {
       ctx.setMaxStepsText(ctx.project.project.max_steps?.toString() ?? "");
       ctx.setMaxStepsOpen(true);
+    },
+    onEditNetworkAllowlist: () => {
+      ctx.setNetworkAllowlistEnabled(Boolean(ctx.project.project.network_allowlist_enabled));
+      ctx.setNetworkAllowlistText((ctx.project.project.network_allowlist ?? []).join("\n"));
+      ctx.setNetworkAllowlistOpen(true);
     },
     onStartReplay: ctx.startReplay,
     onToggleReplay: ctx.toggleReplayPlayback,
@@ -232,6 +244,13 @@ export function useDialogsProps(ctx: ViewContext): ProjectDialogsProps {
     maxStepsText: ctx.maxStepsText,
     onMaxStepsText: ctx.setMaxStepsText,
     onSaveMaxSteps: ctx.saveMaxSteps,
+    networkAllowlistOpen: ctx.networkAllowlistOpen,
+    onNetworkAllowlistOpenChange: ctx.setNetworkAllowlistOpen,
+    networkAllowlistEnabled: ctx.networkAllowlistEnabled,
+    onNetworkAllowlistEnabled: ctx.setNetworkAllowlistEnabled,
+    networkAllowlistText: ctx.networkAllowlistText,
+    onNetworkAllowlistText: ctx.setNetworkAllowlistText,
+    onSaveNetworkAllowlist: ctx.saveNetworkAllowlist,
     reopenOpen: ctx.reopenOpen,
     onReopenOpenChange: ctx.setReopenOpen,
     reopenText: ctx.reopenText,
