@@ -43,6 +43,7 @@ func RunBootstrapTask(
 		BestEffortRelease(client, projectID, intent.ID, worker.Name)
 		return "failed"
 	}
+	worker = taskWorker(dispatch, worker, projectID, intent.ID, mintIntentToken(client, projectID, intent.ID, worker))
 	writeMCPConfig(manager, projectID, containerName, worker)
 
 	if TaskHealthcheckEnabled(dispatch) {
@@ -71,7 +72,9 @@ func RunBootstrapTask(
 		BestEffortRelease(client, projectID, intent.ID, worker.Name)
 		return "failed"
 	}
-	prompt := prompting.Render(template, bootstrapPromptReplacements(project))
+	replacements := bootstrapPromptReplacements(project)
+	replacements["asset_tools"] = assetToolsHint(assetsToolsWired(worker))
+	prompt := prompting.Render(template, replacements)
 
 	session := driver.PrepareSession()
 	execute := driver.BuildExecute(worker, prompt, session)
@@ -180,7 +183,9 @@ func runBootstrapConcludeFallback(
 		BestEffortRelease(client, projectID, intent.ID, worker.Name)
 		return "failed"
 	}
-	prompt := prompting.Render(template, bootstrapPromptReplacements(project))
+	replacements := bootstrapPromptReplacements(project)
+	replacements["asset_tools"] = assetToolsHint(assetsToolsWired(worker))
+	prompt := prompting.Render(template, replacements)
 	concludeArgv := driver.BuildConclude(worker, prompt, *session)
 	log.Infof("starting bootstrap conclude fallback project=%s intent=%s worker=%s", projectID, intent.ID, worker.Name)
 	concludeStarted := time.Now()

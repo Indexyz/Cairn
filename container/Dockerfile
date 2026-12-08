@@ -17,6 +17,18 @@ RUN tag=$(wget -qO- ${GITHUB_TOKEN:+--header="Authorization: Bearer $GITHUB_TOKE
 WORKDIR /src
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o /kerbrute .
 
+# The asset tools the dispatcher registers as a built-in MCP server.
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS cairn-mcp-assets
+
+ARG TARGETOS
+ARG TARGETARCH
+
+WORKDIR /src
+COPY ./mcp-assets/go.mod ./
+RUN go mod download
+COPY ./mcp-assets ./
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /cairn-mcp-assets ./cmd/cairn-mcp-assets
+
 FROM kalilinux/kali-rolling:latest
 
 ARG TARGETARCH
@@ -94,6 +106,7 @@ RUN sudo npm install -g @anthropic-ai/claude-code@latest
 RUN sudo npm install -g @earendil-works/pi-coding-agent@latest
 
 COPY --from=kerbrute /kerbrute /usr/local/bin/kerbrute
+COPY --from=cairn-mcp-assets /cairn-mcp-assets /usr/local/bin/cairn-mcp-assets
 
 RUN if [ "$TARGETARCH" = "amd64" ]; then \
         cd /tmp && \

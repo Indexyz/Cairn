@@ -11,7 +11,7 @@ interface Options {
   project: ProjectDetail | null;
   timelineSource: ProjectDetail | null;
   timeline: TimelineEvent[];
-  sideTab: "detail" | "hints" | "log";
+  sideTab: "detail" | "hints" | "log" | "assets";
   logRef: RefObject<HTMLDivElement | null>;
   duration: (ms: number) => string;
 }

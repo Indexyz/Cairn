@@ -71,6 +71,7 @@ type exportData struct {
 	facts   []domain.Fact
 	hints   []domain.Hint
 	intents []domain.Intent
+	assets  []domain.Asset
 }
 
 func loadExportReadOnly(ctx context.Context, conn *sql.Conn, projectID string) (*exportData, error) {
@@ -113,6 +114,11 @@ func loadExportReadOnly(ctx context.Context, conn *sql.Conn, projectID string) (
 		return nil, err
 	}
 	data.intents = intents
+	assets, err := domain.BuildAssets(ctx, conn, projectID)
+	if err != nil {
+		return nil, err
+	}
+	data.assets = assets
 	return data, nil
 }
 
@@ -255,6 +261,34 @@ func renderYAML(data *exportData) string {
 		}
 	}
 
+	if len(data.assets) > 0 {
+		coverage := domain.SummarizeAssetCoverage(data.assets)
+		b.WriteString("assets:\n")
+		fmt.Fprintf(&b, "  coverage: {total: %d, tested: %d, in_progress: %d, untested: %d}\n",
+			coverage.Total, coverage.Tested, coverage.InProgress, coverage.Untested)
+		for _, asset := range data.assets {
+			b.WriteString("  - id: ")
+			writeYAMLScalar(&b, asset.ID)
+			b.WriteByte('\n')
+			b.WriteString("    kind: ")
+			writeYAMLScalar(&b, asset.Kind)
+			b.WriteByte('\n')
+			b.WriteString("    value: ")
+			writeYAMLScalar(&b, asset.Value)
+			b.WriteByte('\n')
+			b.WriteString("    parent: ")
+			writeYAMLOptionalString(&b, asset.ParentID)
+			b.WriteByte('\n')
+			b.WriteString("    coverage: ")
+			writeYAMLScalar(&b, asset.Coverage)
+			b.WriteByte('\n')
+			b.WriteString("    intents: ")
+			writeYAMLStringList(&b, asset.IntentIDs)
+			b.WriteString("    facts: ")
+			writeYAMLStringList(&b, asset.FactIDs)
+		}
+	}
+
 	if len(data.intents) > 0 {
 		b.WriteString("intents:\n")
 		for _, intent := range data.intents {
@@ -287,10 +321,26 @@ func renderYAML(data *exportData) string {
 			b.WriteString("    concluded_at: ")
 			writeYAMLOptionalString(&b, formatExportTimestamp(intent.ConcludedAt))
 			b.WriteByte('\n')
+			if len(intent.AssetIDs) > 0 {
+				b.WriteString("    assets: ")
+				writeYAMLStringList(&b, intent.AssetIDs)
+			}
 		}
 	}
 
 	return b.String()
+}
+
+// writeYAMLStringList renders an inline YAML flow sequence.
+func writeYAMLStringList(b *strings.Builder, values []string) {
+	b.WriteByte('[')
+	for index, value := range values {
+		if index > 0 {
+			b.WriteString(", ")
+		}
+		writeYAMLScalar(b, value)
+	}
+	b.WriteString("]\n")
 }
 
 func writeYAMLOptionalString(b *strings.Builder, value *string) {

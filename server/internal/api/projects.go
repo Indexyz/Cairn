@@ -130,6 +130,23 @@ func (app *App) listProjects(w http.ResponseWriter, r *http.Request) error {
 		}
 		hintCounts.Close()
 
+		assetCounts, err := conn.QueryContext(ctx, "SELECT project_id, COUNT(*) FROM assets GROUP BY project_id")
+		if err != nil {
+			return 0, nil, err
+		}
+		for assetCounts.Next() {
+			var projectID string
+			var count int
+			if err := assetCounts.Scan(&projectID, &count); err != nil {
+				assetCounts.Close()
+				return 0, nil, err
+			}
+			if idx, ok := indexByID[projectID]; ok {
+				summaries[idx].AssetCount = count
+			}
+		}
+		assetCounts.Close()
+
 		return http.StatusOK, summaries, nil
 	})
 }
@@ -251,6 +268,9 @@ func (app *App) forkProject(w http.ResponseWriter, r *http.Request) error {
 			}
 			hints = append(hints, domain.Hint{ID: hintID, Content: hint.content, Creator: hint.creator, CreatedAt: now})
 		}
+		if err := copyProjectAssets(ctx, conn, source.ID, projectID, now); err != nil {
+			return 0, nil, err
+		}
 		app.pendingNotify(ctx, conn, "project_created", projectID, title, "")
 		allowlist := append([]string(nil), source.NetworkAllowlist...)
 		if allowlist == nil {
@@ -262,9 +282,13 @@ func (app *App) forkProject(w http.ResponseWriter, r *http.Request) error {
 				MaxSteps: source.MaxSteps, NetworkAllowlistEnabled: source.NetworkAllowlistEnabled,
 				NetworkAllowlist: allowlist, CreatedAt: now,
 			},
-			Facts:   []domain.Fact{{ID: "origin", Description: facts["origin"]}, {ID: "goal", Description: facts["goal"]}},
+			Facts: []domain.Fact{
+				{ID: "origin", Description: facts["origin"], AssetIDs: []string{}},
+				{ID: "goal", Description: facts["goal"], AssetIDs: []string{}},
+			},
 			Intents: []domain.Intent{},
 			Hints:   hints,
+			Assets:  []domain.Asset{},
 		}, nil
 	})
 }
@@ -287,9 +311,19 @@ func (app *App) getProject(w http.ResponseWriter, r *http.Request) error {
 				factRows.Close()
 				return 0, nil, err
 			}
+			fact.AssetIDs = []string{}
 			facts = append(facts, fact)
 		}
 		factRows.Close()
+		factAssets, err := domain.AssetIDsByFact(ctx, conn, projectID)
+		if err != nil {
+			return 0, nil, err
+		}
+		for index := range facts {
+			if ids, ok := factAssets[facts[index].ID]; ok {
+				facts[index].AssetIDs = ids
+			}
+		}
 		hintRows, err := conn.QueryContext(ctx, "SELECT id, content, creator, created_at FROM hints WHERE project_id = ? ORDER BY created_at", projectID)
 		if err != nil {
 			return 0, nil, err
@@ -308,8 +342,12 @@ func (app *App) getProject(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return 0, nil, err
 		}
+		assets, err := domain.BuildAssets(ctx, conn, projectID)
+		if err != nil {
+			return 0, nil, err
+		}
 		return http.StatusOK, domain.ProjectDetail{
-			Project: domain.ProjectMetaFromRow(project), Facts: facts, Intents: intents, Hints: hints,
+			Project: domain.ProjectMetaFromRow(project), Facts: facts, Intents: intents, Hints: hints, Assets: assets,
 		}, nil
 	})
 }
@@ -641,6 +679,7 @@ func (app *App) completeProject(w http.ResponseWriter, r *http.Request) error {
 		return http.StatusOK, domain.Intent{
 			ID: intentID, From: body.From, To: stringPointer("goal"), Description: body.Description,
 			Creator: body.Worker, Worker: &worker, LastHeartbeatAt: &now, CreatedAt: now, ConcludedAt: &now,
+			AssetIDs: []string{},
 		}, nil
 	})
 }
@@ -730,10 +769,65 @@ func (app *App) reopenProject(w http.ResponseWriter, r *http.Request) error {
 		app.pendingNotify(ctx, conn, "project_reopened", projectID, updatedProject.Title, body.Description)
 		return http.StatusOK, domain.ReopenResponse{
 			Project: domain.ProjectMetaFromRow(updatedProject),
-			Fact:    domain.Fact{ID: factID, Description: body.Description},
+			Fact:    domain.Fact{ID: factID, Description: body.Description, AssetIDs: []string{}},
 			Intent:  *intent,
 		}, nil
 	})
+}
+
+// copyProjectAssets clones the asset graph of a project into a fork, keeping the
+// parent hierarchy but dropping every intent and fact anchor.
+func copyProjectAssets(ctx context.Context, conn *sql.Conn, sourceID, targetID, now string) error {
+	rows, err := conn.QueryContext(ctx,
+		"SELECT id, kind, value, parent_id, attrs, source FROM assets WHERE project_id = ? ORDER BY rowid", sourceID)
+	if err != nil {
+		return err
+	}
+	type sourceAsset struct {
+		id, kind, value string
+		parent          *string
+		attrs, source   string
+	}
+	var sources []sourceAsset
+	for rows.Next() {
+		var asset sourceAsset
+		var parent sql.NullString
+		if err := rows.Scan(&asset.id, &asset.kind, &asset.value, &parent, &asset.attrs, &asset.source); err != nil {
+			rows.Close()
+			return err
+		}
+		if parent.Valid {
+			value := parent.String
+			asset.parent = &value
+		}
+		sources = append(sources, asset)
+	}
+	rows.Close()
+	if len(sources) == 0 {
+		return nil
+	}
+	idMap := make(map[string]string, len(sources))
+	for _, asset := range sources {
+		newID, err := domain.NextAssetID(ctx, conn, targetID)
+		if err != nil {
+			return err
+		}
+		idMap[asset.id] = newID
+	}
+	for _, asset := range sources {
+		var parent *string
+		if asset.parent != nil {
+			if mapped, ok := idMap[*asset.parent]; ok {
+				parent = &mapped
+			}
+		}
+		if _, err := conn.ExecContext(ctx,
+			"INSERT INTO assets (id, project_id, kind, value, parent_id, attrs, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			idMap[asset.id], targetID, asset.kind, asset.value, parent, asset.attrs, asset.source, now, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func stringPointer(value string) *string { return &value }

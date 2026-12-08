@@ -166,6 +166,12 @@ func (app *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/projects/{project}/reopen", app.handle(app.reopenProject))
 	mux.HandleFunc("GET /api/projects/{project}/export", app.handle(app.exportProject))
 	mux.HandleFunc("POST /api/projects/{project}/hints", app.handle(app.createHint))
+	mux.HandleFunc("GET /api/projects/{project}/assets", app.handle(app.listAssets))
+	mux.HandleFunc("POST /api/projects/{project}/assets", app.handle(app.upsertAsset))
+	mux.HandleFunc("GET /api/projects/{project}/assets/{asset}", app.handle(app.getAsset))
+	mux.HandleFunc("DELETE /api/projects/{project}/assets/{asset}", app.handle(app.deleteAsset))
+	mux.HandleFunc("POST /api/projects/{project}/intents/{intent}/agent_token", app.handle(app.mintIntentAgentToken))
+	mux.HandleFunc("POST /api/projects/{project}/reason/agent_token", app.handle(app.mintReasonAgentToken))
 	mux.HandleFunc("POST /api/projects/{project}/intents", app.handle(app.createIntent))
 	mux.HandleFunc("POST /api/projects/{project}/intents/{intent}/heartbeat", app.handle(app.heartbeatIntent))
 	mux.HandleFunc("POST /api/projects/{project}/intents/{intent}/release", app.handle(app.releaseIntent))
@@ -310,6 +316,9 @@ func (app *App) tx(w http.ResponseWriter, r *http.Request, fn func(ctx context.C
 // serving cached encoded JSON when the DB generation has not changed.
 func (app *App) readOnly(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, conn *sql.Conn) (int, any, error)) error {
 	cacheKey := r.URL.Path
+	if r.URL.RawQuery != "" {
+		cacheKey += "?" + r.URL.RawQuery
+	}
 	genBefore := app.DB.Generation()
 	if entry, ok := app.cacheGet(cacheKey, genBefore); ok {
 		w.Header().Set("content-type", entry.contentType)

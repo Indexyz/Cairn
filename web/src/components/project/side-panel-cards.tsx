@@ -141,6 +141,12 @@ export function FactCard({
       <p className="mt-2.5 text-sm break-words whitespace-pre-wrap text-foreground">
         {fact.description}
       </p>
+      {fact.asset_ids && fact.asset_ids.length > 0 && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          {t("project.fact.assets")}:{" "}
+          <span className="font-mono text-foreground">{fact.asset_ids.join(", ")}</span>
+        </p>
+      )}
       {producingIntent && (
         <>
           <Separator className="my-3" />
@@ -196,6 +202,14 @@ export function IntentCard({ intent, format }: { intent: Intent; format: UseForm
         <dd className="text-right tabular-nums text-foreground">
           {format.time(intent.created_at)}
         </dd>
+        {intent.asset_ids && intent.asset_ids.length > 0 && (
+          <>
+            <dt className="text-muted-foreground">{t("project.intent.assets")}</dt>
+            <dd className="text-right font-mono text-foreground">
+              {intent.asset_ids.join(", ")}
+            </dd>
+          </>
+        )}
       </dl>
     </article>
   );

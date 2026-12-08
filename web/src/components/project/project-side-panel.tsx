@@ -2,6 +2,7 @@ import type { RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { Activity, Lightbulb } from "lucide-react";
 
+import { AssetsPanel } from "@/components/project/assets-panel";
 import {
   EmptySelection,
   FactCard,
@@ -16,7 +17,7 @@ import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
 import type { UseFormatResult } from "@/lib/format";
 import type { Intent, ProjectDetail, Selection, TimelineEvent } from "@/lib/types";
 
-export type SideTab = "detail" | "hints" | "log";
+export type SideTab = "detail" | "hints" | "log" | "assets";
 
 export interface SidePanelGroup {
   worker: string;
@@ -48,6 +49,8 @@ export interface ProjectSidePanelProps {
   onEntryOpen: (entry: TimelineEvent) => void;
   onHintOpen: (hintId: string) => void;
   onSelectIntent: (intentId: string) => void;
+  onSelectFact: (factId: string) => void;
+  onAssetsChanged: () => void;
   onToggleFact: (factId: string) => void;
   logRef: RefObject<HTMLDivElement | null>;
   format: UseFormatResult;
@@ -63,6 +66,9 @@ export function ProjectSidePanel({
   selectedTimelineEntryId,
   onEntryOpen,
   onHintOpen,
+  onSelectIntent,
+  onSelectFact,
+  onAssetsChanged,
   logRef,
   format,
   ...props
@@ -91,11 +97,24 @@ export function ProjectSidePanel({
               )}
             </TabsTab>
             <TabsTab value="log">{t("project.tabs.log")}</TabsTab>
+            <TabsTab value="assets">
+              <span>{t("project.tabs.assets")}</span>
+              {(project.assets?.length ?? 0) > 0 && (
+                <Badge variant="secondary" size="sm" className="ml-1 tabular-nums">
+                  {project.assets?.length}
+                </Badge>
+              )}
+            </TabsTab>
           </TabsList>
         </div>
 
         <TabsPanel value="detail" className="flex-1 overflow-y-auto p-3">
-          <DetailTab {...props} project={project} format={format} />
+          <DetailTab
+            {...props}
+            project={project}
+            format={format}
+            onSelectIntent={onSelectIntent}
+          />
         </TabsPanel>
 
         <TabsPanel value="hints" className="flex-1 overflow-y-auto p-3">
@@ -129,6 +148,17 @@ export function ProjectSidePanel({
                 ))
               )}
             </div>
+          )}
+        </TabsPanel>
+
+        <TabsPanel value="assets" className="flex-1 overflow-y-auto p-3">
+          {sideTab === "assets" && (
+            <AssetsPanel
+              project={project}
+              onSelectIntent={onSelectIntent}
+              onSelectFact={onSelectFact}
+              onChanged={onAssetsChanged}
+            />
           )}
         </TabsPanel>
 

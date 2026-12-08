@@ -43,6 +43,7 @@ func RunReasonTask(
 		log.Errorf("reason ensure container failed project=%s error=%s", projectID, err)
 		return "failed"
 	}
+	worker = taskWorker(dispatch, worker, projectID, "", mintReasonToken(client, projectID, worker))
 	writeMCPConfig(manager, projectID, containerName, worker)
 
 	if TaskHealthcheckEnabled(dispatch) {
@@ -90,10 +91,12 @@ func RunReasonTask(
 		return "failed"
 	}
 	prompt := prompting.Render(template, map[string]string{
-		"graph_yaml":   graphReference,
-		"fact_ids":     prompting.FormatFactIDs(allowedFactIDs),
-		"open_intents": prompting.FormatOpenIntents(openIntents),
-		"max_intents":  itoa(dispatch.Tasks.Reason.MaxIntents),
+		"graph_yaml":     graphReference,
+		"fact_ids":       prompting.FormatFactIDs(allowedFactIDs),
+		"open_intents":   prompting.FormatOpenIntents(openIntents),
+		"max_intents":    itoa(dispatch.Tasks.Reason.MaxIntents),
+		"asset_coverage": assetCoverageBlock(project),
+		"asset_tools":    assetToolsHint(assetsToolsWired(worker)),
 	})
 
 	session := driver.PrepareSession()
@@ -169,7 +172,8 @@ func RunReasonTask(
 			intentData := item.(map[string]any)
 			from := stringSlice(intentData["from"])
 			description := stringValue(intentData["description"])
-			response := client.CreateIntent(projectID, from, description, worker.Name)
+			assetIDs := stringSlice(intentData["asset_ids"])
+			response := client.CreateIntent(projectID, from, description, worker.Name, assetIDs)
 			if response.StatusCode == 403 {
 				log.Infof("project became inactive during reason intent create project=%s worker=%s created=%d", projectID, worker.Name, created)
 				return "success"
@@ -183,7 +187,7 @@ func RunReasonTask(
 				continue
 			}
 			created++
-			log.Infof("reason created intent project=%s worker=%s from=%v description=%s", projectID, worker.Name, from, description)
+			log.Infof("reason created intent project=%s worker=%s from=%v assets=%v description=%s", projectID, worker.Name, from, assetIDs, description)
 		}
 		log.Infof("reason finished project=%s worker=%s created_intents=%d/%d execute_ms=%d total_ms=%d", projectID, worker.Name, created, len(list), executeMs, totalMs)
 		if created == 0 {

@@ -28,7 +28,10 @@ func CreateProjectFor(ctx context.Context, conn *sql.Conn, body *CreateProjectRe
 		projectID, body.Title, boolToInt(bootstrap), body.MaxSteps, boolToInt(allowlistEnabled), EncodeNetworkAllowlist(allowlist), scheduleID, now); err != nil {
 		return nil, err
 	}
-	facts := []Fact{{ID: "origin", Description: body.Origin}, {ID: "goal", Description: body.Goal}}
+	facts := []Fact{
+		{ID: "origin", Description: body.Origin, AssetIDs: []string{}},
+		{ID: "goal", Description: body.Goal, AssetIDs: []string{}},
+	}
 	for _, fact := range facts {
 		if _, err := conn.ExecContext(ctx, "INSERT INTO facts (id, project_id, description) VALUES (?, ?, ?)",
 			fact.ID, projectID, fact.Description); err != nil {
@@ -58,6 +61,7 @@ func CreateProjectFor(ctx context.Context, conn *sql.Conn, body *CreateProjectRe
 		Facts:   facts,
 		Intents: []Intent{},
 		Hints:   hints,
+		Assets:  []Asset{},
 	}, nil
 }
 

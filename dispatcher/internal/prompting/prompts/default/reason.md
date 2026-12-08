@@ -19,8 +19,10 @@ If Goal has been satisfied, return:
 
 If Goal has not been satisfied but new intents should be proposed, return:
 ```json
-{"accepted": true, "data": {"intents": [{"from": ["f001"], "description": "..."}, {"from": ["f002", "f003"], "description": "..."}]}}
+{"accepted": true, "data": {"intents": [{"from": ["f001"], "description": "...", "asset_ids": ["a001"]}, {"from": ["f002", "f003"], "description": "..."}]}}
 ```
+
+`asset_ids` is optional. Include it when an intent is aimed at specific assets from the asset list, so the graph records which assets each direction covers.
 
 If Goal has not been satisfied and no new intent should currently be proposed, return:
 ```json
@@ -37,6 +39,8 @@ If Goal has not been satisfied and no new intent should currently be proposed, r
 - Each Intent should be a high-value exploration direction. It does not need to be overly detailed. Focus on the core insight and a clear direction. Do not be too broad, do not output redundant details that do not help advance Goal, and do not be overly specific. The main requirement is that each intent is an independent, clearly defined, high-value direction.
 - An Intent may originate from multiple facts.
 - Different intents should cover different exploration dimensions and avoid duplication or heavy overlap.
+- Read `Asset coverage` before proposing intents. Prefer directions that cover untested assets; an asset no intent has touched is the strongest reason to declare a new intent. Use the asset ids from that list in `asset_ids`.
+- Do not re-declare a direction whose assets are already covered by an open intent.
 
 ## Context
 ### Graph
@@ -52,4 +56,14 @@ If Goal has not been satisfied and no new intent should currently be proposed, r
 ### Open Intents
 ```
 {open_intents}
+```
+
+### Asset coverage
+```
+{asset_coverage}
+```
+
+### Asset tools
+```
+{asset_tools}
 ```

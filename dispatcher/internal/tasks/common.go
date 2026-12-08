@@ -3,6 +3,7 @@ package tasks
 
 import (
 	"encoding/json"
+	"net/url"
 	"path"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/Indexyz/Cairn/dispatcher/internal/config"
 	"github.com/Indexyz/Cairn/dispatcher/internal/logging"
+	"github.com/Indexyz/Cairn/dispatcher/internal/prompting"
 	"github.com/Indexyz/Cairn/dispatcher/internal/protocol"
 	"github.com/Indexyz/Cairn/dispatcher/internal/runtime"
 )
@@ -18,6 +20,13 @@ import (
 // mcpConfigName is the project-scoped MCP file every agent CLI can read.
 // both names: Claude/Pi convention (.mcp.json) and Pi's project config (.pi/mcp.json)
 var mcpConfigNames = []string{".mcp.json", ".pi/mcp.json"}
+
+const (
+	// assetsMCPServerName is the built-in MCP server key injected per task.
+	assetsMCPServerName = "cairn-assets"
+	// assetsMCPDefaultCommand is the binary baked into the worker image.
+	assetsMCPDefaultCommand = "cairn-mcp-assets"
+)
 
 const (
 	processCommunicateGrace = 15
@@ -136,6 +145,69 @@ func ProjectAllowsConcludeFallback(client Client, projectID, workerName string, 
 	return false
 }
 
+// assetToolsHint tells the agent about the asset tools when they are wired in.
+func assetToolsHint(enabled bool) string {
+	if !enabled {
+		return "Asset tools are not available in this run."
+	}
+	return "The `cairn-assets` MCP server is available in this run: call `asset_upsert` for every host, service, app or endpoint you confirm, `asset_list` to read the known assets and their coverage, and `asset_get` for one asset."
+}
+
+// assetCoverageBlock renders the asset coverage summary handed to the reason prompt.
+func assetCoverageBlock(project *protocol.ProjectDetail) string {
+	if project == nil || len(project.Assets) == 0 {
+		return prompting.FormatJSONBlock(map[string]any{
+			"total": 0, "tested": 0, "in_progress": 0, "untested": 0, "untested_assets": []any{},
+		})
+	}
+	tested, inProgress, untested := 0, 0, 0
+	open := make([]map[string]any, 0, len(project.Assets))
+	for _, asset := range project.Assets {
+		switch asset.Coverage {
+		case "tested":
+			tested++
+		case "in_progress":
+			inProgress++
+		default:
+			untested++
+		}
+		if asset.Coverage != "tested" && len(open) < 60 {
+			open = append(open, map[string]any{"id": asset.ID, "kind": asset.Kind, "value": asset.Value, "coverage": asset.Coverage})
+		}
+	}
+	return prompting.FormatJSONBlock(map[string]any{
+		"total": len(project.Assets), "tested": tested, "in_progress": inProgress, "untested": untested,
+		"untested_assets": open,
+	})
+}
+
+// mintIntentToken issues the scoped asset token for one intent run. A failure is
+// not fatal: the task keeps running without the asset tools.
+func mintIntentToken(client Client, projectID, intentID string, worker *config.WorkerConfig) string {
+	if !AssetsMCPEnabled(worker) {
+		return ""
+	}
+	token, err := client.MintIntentAgentToken(projectID, intentID, worker.Name)
+	if err != nil {
+		log.Warnf("asset tools unavailable project=%s intent=%s worker=%s error=%s", projectID, intentID, worker.Name, err)
+		return ""
+	}
+	return token.Token
+}
+
+// mintReasonToken issues the scoped asset token for one reason run.
+func mintReasonToken(client Client, projectID string, worker *config.WorkerConfig) string {
+	if !AssetsMCPEnabled(worker) {
+		return ""
+	}
+	token, err := client.MintReasonAgentToken(projectID, worker.Name)
+	if err != nil {
+		log.Warnf("asset tools unavailable project=%s worker=%s reason error=%s", projectID, worker.Name, err)
+		return ""
+	}
+	return token.Token
+}
+
 // BestEffortReleaseReason drops a reason lease, tolerating inactive projects.
 func BestEffortReleaseReason(client Client, projectID, workerName string) {
 	response := client.ReleaseReason(projectID, workerName)
@@ -223,6 +295,94 @@ func writeMCPConfig(manager Backend, projectID, containerName string, worker *co
 	}
 }
 
+// AssetsMCPEnabled reports whether the built-in asset tools are injected for a
+// worker. Set CAIRN_ASSETS_MCP=off on the worker to opt out.
+func AssetsMCPEnabled(worker *config.WorkerConfig) bool {
+	if worker == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(worker.Env["CAIRN_ASSETS_MCP"])) {
+	case "0", "off", "false", "no", "disabled":
+		return false
+	}
+	return true
+}
+
+// assetsToolsWired reports whether this run really got the asset tools, so a
+// prompt never advertises tools the agent cannot call.
+func assetsToolsWired(worker *config.WorkerConfig) bool {
+	return worker != nil && strings.TrimSpace(worker.Env["CAIRN_TOKEN"]) != ""
+}
+
+func assetsMCPCommand(worker *config.WorkerConfig) string {
+	if command := strings.TrimSpace(worker.Env["CAIRN_ASSETS_MCP_COMMAND"]); command != "" {
+		return command
+	}
+	return assetsMCPDefaultCommand
+}
+
+// taskWorker returns a worker copy whose environment carries the per-task asset
+// tool wiring: a scoped token, the project context and an MCP server entry that
+// runs cairn-mcp-assets next to the agent CLI.
+func taskWorker(dispatch *config.DispatchConfig, worker *config.WorkerConfig, projectID, intentID, token string) *config.WorkerConfig {
+	if worker == nil || token == "" || dispatch == nil || strings.TrimSpace(dispatch.Server) == "" || !AssetsMCPEnabled(worker) {
+		return worker
+	}
+	scoped := *worker
+	env := make(map[string]string, len(worker.Env)+6)
+	for key, value := range worker.Env {
+		env[key] = value
+	}
+	serverEnv := map[string]string{
+		"CAIRN_SERVER_URL": dispatch.Server,
+		"CAIRN_PROJECT_ID": projectID,
+		"CAIRN_INTENT_ID":  intentID,
+		"CAIRN_WORKER":     worker.Name,
+		"CAIRN_TOKEN":      token,
+	}
+	for key, value := range serverEnv {
+		env[key] = value
+	}
+	env["MCP_CONFIG"] = withAssetsServer(worker.Env["MCP_CONFIG"], assetsMCPCommand(worker), serverEnv)
+	scoped.Env = env
+	return &scoped
+}
+
+// withAssetsServer adds the built-in stdio server to an MCP_CONFIG document.
+func withAssetsServer(raw, command string, serverEnv map[string]string) string {
+	document := map[string]any{}
+	if trimmed := strings.TrimSpace(raw); trimmed != "" {
+		if err := json.Unmarshal([]byte(trimmed), &document); err != nil {
+			log.Warnf("mcp config is not valid JSON, replacing it with the asset server only error=%s", err)
+			document = map[string]any{}
+		}
+	}
+	servers, _ := document["mcpServers"].(map[string]any)
+	if servers == nil {
+		servers = map[string]any{}
+	}
+	servers[assetsMCPServerName] = map[string]any{
+		"type":    "stdio",
+		"command": command,
+		"args":    []string{},
+		"env":     serverEnv,
+	}
+	document["mcpServers"] = servers
+	encoded, err := json.Marshal(document)
+	if err != nil {
+		return raw
+	}
+	return string(encoded)
+}
+
+func serverHost(rawURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	return parsed.Hostname()
+}
+
 func projectNetworkPolicy(dispatch *config.DispatchConfig, project *protocol.ProjectDetail, worker *config.WorkerConfig) *runtime.NetworkPolicy {
 	if project == nil || !project.Project.NetworkAllowlistEnabled {
 		return nil
@@ -231,5 +391,13 @@ func projectNetworkPolicy(dispatch *config.DispatchConfig, project *protocol.Pro
 	if dispatch != nil {
 		workers = dispatch.Workers
 	}
-	return runtime.BuildEffectiveNetworkPolicy(true, project.Project.NetworkAllowlist, workers, worker)
+	policy := runtime.BuildEffectiveNetworkPolicy(true, project.Project.NetworkAllowlist, workers, worker)
+	// The in-container asset tools must reach the Cairn server even when the
+	// project allowlist only names targets.
+	if policy != nil && AssetsMCPEnabled(worker) && dispatch != nil {
+		if host := serverHost(dispatch.Server); host != "" {
+			policy.Allowlist = append(policy.Allowlist, host)
+		}
+	}
+	return policy
 }

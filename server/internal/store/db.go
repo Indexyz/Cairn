@@ -85,6 +85,43 @@ var schema = []string{
 		PRIMARY KEY (intent_id, project_id, fact_id),
 		FOREIGN KEY (intent_id, project_id) REFERENCES intents(id, project_id) ON DELETE CASCADE
 	)`,
+	`CREATE TABLE IF NOT EXISTS assets (
+		id TEXT NOT NULL,
+		project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+		kind TEXT NOT NULL,
+		value TEXT NOT NULL,
+		parent_id TEXT,
+		attrs TEXT NOT NULL DEFAULT '{}',
+		source TEXT NOT NULL DEFAULT '',
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL,
+		PRIMARY KEY (id, project_id),
+		UNIQUE (project_id, kind, value)
+	)`,
+	`CREATE TABLE IF NOT EXISTS intent_assets (
+		intent_id TEXT NOT NULL,
+		project_id TEXT NOT NULL,
+		asset_id TEXT NOT NULL,
+		PRIMARY KEY (intent_id, project_id, asset_id),
+		FOREIGN KEY (intent_id, project_id) REFERENCES intents(id, project_id) ON DELETE CASCADE,
+		FOREIGN KEY (asset_id, project_id) REFERENCES assets(id, project_id) ON DELETE CASCADE
+	)`,
+	`CREATE TABLE IF NOT EXISTS fact_assets (
+		fact_id TEXT NOT NULL,
+		project_id TEXT NOT NULL,
+		asset_id TEXT NOT NULL,
+		PRIMARY KEY (fact_id, project_id, asset_id),
+		FOREIGN KEY (fact_id, project_id) REFERENCES facts(id, project_id) ON DELETE CASCADE,
+		FOREIGN KEY (asset_id, project_id) REFERENCES assets(id, project_id) ON DELETE CASCADE
+	)`,
+	`CREATE TABLE IF NOT EXISTS agent_tokens (
+		token TEXT PRIMARY KEY,
+		project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+		intent_id TEXT,
+		worker TEXT NOT NULL,
+		created_at TEXT NOT NULL,
+		expires_at TEXT NOT NULL
+	)`,
 	`CREATE TABLE IF NOT EXISTS hints (
 		id TEXT NOT NULL,
 		project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -298,6 +335,10 @@ func (db *DB) migrate(ctx context.Context) error {
 			`CREATE INDEX IF NOT EXISTS idx_intents_open_claimed ON intents(project_id, worker) WHERE concluded_at IS NULL AND worker IS NOT NULL`,
 			`CREATE INDEX IF NOT EXISTS idx_intent_sources_project ON intent_sources(project_id, intent_id)`,
 			`CREATE INDEX IF NOT EXISTS idx_hints_project_created ON hints(project_id, created_at, id)`,
+			`CREATE INDEX IF NOT EXISTS idx_assets_project_kind ON assets(project_id, kind, value)`,
+			`CREATE INDEX IF NOT EXISTS idx_intent_assets_asset ON intent_assets(project_id, asset_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_fact_assets_asset ON fact_assets(project_id, asset_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_agent_tokens_project ON agent_tokens(project_id, expires_at)`,
 			`CREATE INDEX IF NOT EXISTS idx_projects_created ON projects(created_at)`,
 			`CREATE INDEX IF NOT EXISTS idx_projects_schedule_status ON projects(schedule_id, status, created_at)`,
 			`CREATE INDEX IF NOT EXISTS idx_schedules_due ON schedules(next_run_at) WHERE enabled = 1 AND next_run_at IS NOT NULL`,

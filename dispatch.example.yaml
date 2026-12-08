@@ -20,6 +20,11 @@ common_env:
 #       url: "https://mcp.example.com/sse"
 #       headers:
 #         Authorization: "Bearer sk-xxx"
+#
+# On top of this list the dispatcher always adds its built-in `cairn-assets`
+# stdio server (asset_upsert / asset_list / asset_get) with a per-task token.
+# Set CAIRN_ASSETS_MCP=off in a worker env to skip it, or
+# CAIRN_ASSETS_MCP_COMMAND to point at a binary that is not on PATH.
 
 runtime:
   # Scheduler tick interval in seconds.

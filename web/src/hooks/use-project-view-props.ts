@@ -27,7 +27,7 @@ export interface ViewContext {
   selectedTimelineSummary: SidePanelSummary | null;
   timeline: TimelineEvent[];
   selectedTimelineEntryId: string | null;
-  sideTab: "detail" | "hints" | "log";
+  sideTab: "detail" | "hints" | "log" | "assets";
   logRef: ProjectSidePanelProps["logRef"];
   isRunnable: boolean;
   isActive: boolean;
@@ -46,7 +46,7 @@ export interface ViewContext {
   setHintText: Dispatch<SetStateAction<string>>;
   setConcludeTarget: Dispatch<SetStateAction<Intent | null>>;
   setConcludeText: Dispatch<SetStateAction<string>>;
-  setSideTab: Dispatch<SetStateAction<"detail" | "hints" | "log">>;
+  setSideTab: Dispatch<SetStateAction<"detail" | "hints" | "log" | "assets">>;
   setRenameOpen: Dispatch<SetStateAction<boolean>>;
   setRenameText: Dispatch<SetStateAction<string>>;
   setMaxStepsOpen: Dispatch<SetStateAction<boolean>>;
@@ -83,6 +83,7 @@ export interface ViewContext {
   openTimelineEntry: (entry: TimelineEvent, centers: { centerOnFact: (id: string) => void; centerOnIntent: (id: string) => void }) => void;
   scrollToEntry: (entryId: string | null, flash?: boolean) => void;
   selectIntent: (intentId: string) => void;
+  selectFact: (factId: string) => void;
   toggleFact: (factId: string) => void;
   setStatus: (next: ProjectStatus) => void;
   startReplay: () => void;
@@ -103,6 +104,7 @@ export interface ViewContext {
   openSnapshot: () => void;
   concludeIntent: () => void;
   fit: () => void;
+  reload: () => void;
 }
 
 export function useHeaderProps(ctx: ViewContext): ProjectHeaderProps {
@@ -201,6 +203,13 @@ export function usePanelProps(ctx: ViewContext): ProjectSidePanelProps {
       ctx.scrollToEntry(entry.id);
     },
     onSelectIntent: ctx.selectIntent,
+    onSelectFact: (factId) => {
+      ctx.selectFact(factId);
+      ctx.setSideTab("detail");
+    },
+    onAssetsChanged: () => {
+      void ctx.reload();
+    },
     onToggleFact: ctx.toggleFact,
     logRef: ctx.logRef,
     format: ctx.format,

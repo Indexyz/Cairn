@@ -38,7 +38,7 @@ function useProjectPage() {
   const { resolvedTheme } = useTheme();
 
   const [project, setProject] = useState<ProjectDetail | null>(null);
-  const [sideTab, setSideTab] = useState<"detail" | "hints" | "log">("detail");
+  const [sideTab, setSideTab] = useState<"detail" | "hints" | "log" | "assets">("detail");
   const [layoutMode, setLayoutMode] = useState<LayoutMode>(prefs.layout_mode);
   const [panelWidth, setPanelWidth] = useState(() => readPanelWidth() ?? 360);
 
@@ -374,6 +374,7 @@ function useProjectPage() {
     openTimelineEntry,
     scrollToEntry,
     selectIntent,
+    selectFact,
     toggleFact,
     setStatus,
     startReplay,
@@ -394,6 +395,10 @@ function useProjectPage() {
     openSnapshot,
     concludeIntent,
     fit,
+    reload: () => {
+      payloadRef.current = null;
+      void load(projectId);
+    },
   };
 
   if (!project) return null;

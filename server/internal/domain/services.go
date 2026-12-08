@@ -476,9 +476,15 @@ func IntentToModel(ctx context.Context, conn *sql.Conn, row *IntentRow, projectI
 		}
 		from = append(from, factID)
 	}
+	sources.Close()
+	assetIDs, err := IntentAssetIDs(ctx, conn, projectID, row.ID)
+	if err != nil {
+		return nil, err
+	}
 	return &Intent{
 		ID: row.ID, From: from, To: row.ToFactID, Description: row.Description, Creator: row.Creator,
 		Worker: row.Worker, LastHeartbeatAt: row.LastHeartbeatAt, CreatedAt: row.CreatedAt, ConcludedAt: row.ConcludedAt,
+		AssetIDs: assetIDs,
 	}, nil
 }
 
@@ -498,6 +504,7 @@ func BuildIntents(ctx context.Context, conn *sql.Conn, projectID string) ([]Inte
 		intents = append(intents, Intent{
 			ID: row.ID, From: []string{}, To: row.ToFactID, Description: row.Description, Creator: row.Creator,
 			Worker: row.Worker, LastHeartbeatAt: row.LastHeartbeatAt, CreatedAt: row.CreatedAt, ConcludedAt: row.ConcludedAt,
+			AssetIDs: []string{},
 		})
 	}
 	rows.Close()
@@ -522,6 +529,22 @@ func BuildIntents(ctx context.Context, conn *sql.Conn, projectID string) ([]Inte
 		}
 		if idx, ok := byID[intentID]; ok {
 			intents[idx].From = append(intents[idx].From, factID)
+		}
+	}
+	sourceRows.Close()
+
+	assetRows, err := conn.QueryContext(ctx, "SELECT intent_id, asset_id FROM intent_assets WHERE project_id = ? ORDER BY rowid", projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer assetRows.Close()
+	for assetRows.Next() {
+		var intentID, assetID string
+		if err := assetRows.Scan(&intentID, &assetID); err != nil {
+			return nil, err
+		}
+		if idx, ok := byID[intentID]; ok {
+			intents[idx].AssetIDs = append(intents[idx].AssetIDs, assetID)
 		}
 	}
 	return intents, nil

@@ -55,6 +55,9 @@ type fakeClient struct {
 	project        *protocol.ProjectDetail
 	status         int
 	createdIntents []string
+	createdAssets  [][]string
+	mintedTokens   []string
+	tokenErr       error
 	concluded      []string
 	completed      []string
 	released       []string
@@ -90,9 +93,26 @@ func (client *fakeClient) Complete(_ string, from []string, description, _ strin
 	client.completed = append(client.completed, description+" <- "+strings.Join(from, ","))
 	return protocol.ApiResult{StatusCode: client.status}
 }
-func (client *fakeClient) CreateIntent(_ string, _ []string, description, creator string) protocol.ApiResult {
+func (client *fakeClient) CreateIntent(_ string, _ []string, description, creator string, assetIDs []string) protocol.ApiResult {
 	client.createdIntents = append(client.createdIntents, description+" by "+creator)
+	client.createdAssets = append(client.createdAssets, assetIDs)
 	return protocol.ApiResult{StatusCode: 200}
+}
+
+func (client *fakeClient) MintIntentAgentToken(_, intentID, worker string) (*protocol.AgentToken, error) {
+	if client.tokenErr != nil {
+		return nil, client.tokenErr
+	}
+	client.mintedTokens = append(client.mintedTokens, "intent:"+intentID+":"+worker)
+	return &protocol.AgentToken{Token: "tok-intent", ProjectID: "proj_001", Worker: worker}, nil
+}
+
+func (client *fakeClient) MintReasonAgentToken(_, worker string) (*protocol.AgentToken, error) {
+	if client.tokenErr != nil {
+		return nil, client.tokenErr
+	}
+	client.mintedTokens = append(client.mintedTokens, "reason:"+worker)
+	return &protocol.AgentToken{Token: "tok-reason", ProjectID: "proj_001", Worker: worker}, nil
 }
 
 type fakeDriver struct {
@@ -184,10 +204,10 @@ func TestReasonWritesGraphSnapshotAndCreatesIntent(t *testing.T) {
 	if len(client.createdIntents) != 1 || client.createdIntents[0] != "next step by test-worker" {
 		t.Fatalf("created intents = %v", client.createdIntents)
 	}
-	if len(backend.writes) != 1 {
+	if len(backend.writes) != 3 {
 		t.Fatalf("writes = %v", backend.writes)
 	}
-	write := backend.writes[0]
+	write := backend.writes[2]
 	if write[0] != "container-proj_001" || !strings.Contains(write[1], "/tmp/cairn-prompts/reason_execute-") || !strings.HasSuffix(write[1], "/graph.yaml") {
 		t.Fatalf("write = %v", write)
 	}
@@ -221,7 +241,7 @@ func TestExplorePlainTextExitUsesConcludeFallback(t *testing.T) {
 	if len(client.concluded) != 1 || client.concluded[0] != "confirmed fact" {
 		t.Fatalf("concluded = %v", client.concluded)
 	}
-	if len(backend.writes) != 2 || !strings.Contains(backend.writes[0][1], "/explore_execute-") || !strings.Contains(backend.writes[1][1], "/explore_conclude-") {
+	if len(backend.writes) != 4 || !strings.Contains(backend.writes[2][1], "/explore_execute-") || !strings.Contains(backend.writes[3][1], "/explore_conclude-") {
 		t.Fatalf("writes = %v", backend.writes)
 	}
 	if len(driver.executePrompt) != 1 || len(driver.concludePrompt) != 1 {
@@ -246,8 +266,11 @@ func TestExploreHealthcheckFailureReleasesClaim(t *testing.T) {
 	if len(client.released) != 1 {
 		t.Fatalf("released = %v", client.released)
 	}
-	if len(backend.writes) != 0 {
+	if len(backend.writes) != 2 {
 		t.Fatalf("writes = %v", backend.writes)
+	}
+	if client.mintedTokens == nil || len(client.mintedTokens) != 1 {
+		t.Fatalf("minted tokens = %v", client.mintedTokens)
 	}
 }
 
@@ -407,8 +430,11 @@ func TestExploreWritesProjectScopedMCPConfig(t *testing.T) {
 		for suffix := range wanted {
 			if strings.HasSuffix(write[1], suffix) {
 				wanted[suffix] = true
-				if write[2] != payload {
-					t.Fatalf("mcp content = %q", write[2])
+				if !strings.Contains(write[2], `"fs":{"command":"mcp-fs"}`) {
+					t.Fatalf("mcp content dropped the configured server = %q", write[2])
+				}
+				if !strings.Contains(write[2], `"cairn-assets"`) || !strings.Contains(write[2], `"CAIRN_TOKEN":"tok-intent"`) {
+					t.Fatalf("mcp content is missing the asset server = %q", write[2])
 				}
 				if !strings.HasPrefix(write[1], "/workspace/") {
 					t.Fatalf("mcp path = %q", write[1])

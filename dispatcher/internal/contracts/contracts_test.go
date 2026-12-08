@@ -123,3 +123,46 @@ func TestRejectedPayloadsShortCircuit(t *testing.T) {
 		t.Fatalf("kind=%q err=%v", kind, err)
 	}
 }
+
+func TestReasonPayloadAcceptsIntentAssetIDs(t *testing.T) {
+	payload := map[string]any{
+		"accepted": true,
+		"data": map[string]any{
+			"intents": []any{
+				map[string]any{"from": []any{"f001"}, "description": "probe", "asset_ids": []any{"a001", "a002"}},
+			},
+		},
+	}
+
+	kind, data, err := ValidateReasonPayload(payload, true, 3)
+	if err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	if kind != "intents" {
+		t.Fatalf("kind = %q", kind)
+	}
+	intent := data.([]any)[0].(map[string]any)
+	if ids, ok := intent["asset_ids"].([]any); !ok || len(ids) != 2 {
+		t.Fatalf("asset_ids = %v", intent["asset_ids"])
+	}
+}
+
+func TestReasonPayloadRejectsMalformedAssetIDs(t *testing.T) {
+	for name, assetIDs := range map[string]any{
+		"not an array": "a001",
+		"blank id":     []any{"a001", "  "},
+		"non string":   []any{1},
+	} {
+		payload := map[string]any{
+			"accepted": true,
+			"data": map[string]any{
+				"intents": []any{
+					map[string]any{"from": []any{"f001"}, "description": "probe", "asset_ids": assetIDs},
+				},
+			},
+		}
+		if _, _, err := ValidateReasonPayload(payload, true, 3); err == nil {
+			t.Fatalf("%s: expected an error", name)
+		}
+	}
+}

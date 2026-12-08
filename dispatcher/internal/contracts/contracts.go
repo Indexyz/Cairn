@@ -141,6 +141,17 @@ func ValidateReasonPayload(payload map[string]any, openIntentsEmpty bool, maxInt
 			if !ok || object["from"] == nil || object["description"] == nil {
 				return "", nil, fmt.Errorf("invalid intent at index %d", index)
 			}
+			if raw, present := object["asset_ids"]; present && raw != nil {
+				ids, ok := raw.([]any)
+				if !ok {
+					return "", nil, fmt.Errorf("intent at index %d has a non-array asset_ids", index)
+				}
+				for _, id := range ids {
+					if text, ok := id.(string); !ok || trimSpace(text) == "" {
+						return "", nil, fmt.Errorf("intent at index %d has an invalid asset id", index)
+					}
+				}
+			}
 		}
 		if len(list) == 0 && openIntentsEmpty {
 			return "", nil, fmt.Errorf("intents must not be empty when open_intents is empty")

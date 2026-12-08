@@ -32,7 +32,7 @@ interface Options {
   setCompleteText: Dispatch<SetStateAction<string>>;
   setHintOpen: Dispatch<SetStateAction<boolean>>;
   setHintText: Dispatch<SetStateAction<string>>;
-  setSideTab: Dispatch<SetStateAction<"detail" | "hints" | "log">>;
+  setSideTab: Dispatch<SetStateAction<"detail" | "hints" | "log" | "assets">>;
   setRenameOpen: Dispatch<SetStateAction<boolean>>;
   setReopenOpen: Dispatch<SetStateAction<boolean>>;
   setReopenText: Dispatch<SetStateAction<string>>;

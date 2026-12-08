@@ -10,7 +10,7 @@ func TestClientRequestFailureReturnsStatusZero(t *testing.T) {
 	client := NewClient("http://127.0.0.1:1/", 300*time.Millisecond, "")
 	defer client.Close()
 
-	result := client.CreateIntent("proj_001", []string{"f001"}, "investigate", "reasoner")
+	result := client.CreateIntent("proj_001", []string{"f001"}, "investigate", "reasoner", nil)
 
 	if result.StatusCode != 0 {
 		t.Fatalf("status = %d", result.StatusCode)

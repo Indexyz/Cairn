@@ -44,6 +44,7 @@ func RunExploreTask(
 		BestEffortRelease(client, projectID, intent.ID, worker.Name)
 		return "failed"
 	}
+	worker = taskWorker(dispatch, worker, projectID, intent.ID, mintIntentToken(client, projectID, intent.ID, worker))
 	writeMCPConfig(manager, projectID, containerName, worker)
 
 	if TaskHealthcheckEnabled(dispatch) {
@@ -82,6 +83,7 @@ func RunExploreTask(
 		"graph_yaml":         graphReference,
 		"intent_id":          intent.ID,
 		"intent_description": intent.Description,
+		"asset_tools":        assetToolsHint(assetsToolsWired(worker)),
 	})
 
 	session := driver.PrepareSession()
@@ -202,6 +204,7 @@ func runExploreConcludeFallback(
 		"graph_yaml":         graphReference,
 		"intent_id":          intent.ID,
 		"intent_description": intent.Description,
+		"asset_tools":        assetToolsHint(assetsToolsWired(worker)),
 	})
 	concludeArgv := driver.BuildConclude(worker, prompt, *session)
 	log.Infof("starting conclude fallback project=%s intent=%s worker=%s", projectID, intent.ID, worker.Name)

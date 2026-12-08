@@ -174,6 +174,28 @@ creator         # 提示的作者
 created_at
 ```
 
+### Asset
+
+项目资产图的一个节点。资产按 `(project_id, kind, value)` 去重：消费者只提交原始观测，去重、规范化与父子推断由服务端完成。
+
+```
+id              # 项目内编号，如 a001
+kind            # "root_domain" | "subdomain" | "ip" | "service" | "app" | "endpoint"
+value           # 规范化后的值：域名转小写并去掉末尾点，IP 走 netip 规范化，其余仅裁剪空白
+parent_id       # 包含它的更宽资产 id，null 表示顶层
+attrs           # 字符串键值，如 {"banner": "nginx/1.25"}
+source          # 首次写入者（agent token 的 worker，或 "ui"）
+created_at
+updated_at
+intent_ids      # 锚定到该资产的 Intent
+fact_ids        # 锚定到该资产的事实
+coverage        # "untested" | "in_progress" | "tested"，由锚定的 Intent 是否有结论推导
+```
+
+`coverage` 语义：锚定了至少一个已结论 Intent 为 `tested`；只锚定了未结论 Intent 为 `in_progress`；没有任何锚定为 `untested`。
+
+父子推断：未显式给 `parent_id` 时，`subdomain` 挂在已知的 `root_domain` 下，`service`（`host:port`）与 `endpoint`（URL 或路径）挂在 value 匹配的 `root_domain` / `subdomain` / `ip` 下，取最长匹配。
+
 ### NotificationChannel
 
 项目状态变化的外发推送渠道。渠道是图外的运维配置，不影响协议语义，也不参与探索写操作的权限判断。
@@ -754,6 +776,8 @@ Body：
 
 `from` 不能包含 `goal`。
 
+`asset_ids` 可选，用于把 Intent 锚定到具体资产（见 Assets 一节）；未知资产 id 返回 `404`。
+
 服务端不校验 `description` 的业务语义，因此像 `description = "bootstrap"` 这样的保留 intent 也只是普通 Intent。是否把它解释为“项目最初阶段的直接推进尝试”，由消费者自己约定。
 
 ```json
@@ -914,6 +938,80 @@ Body：
     "created_at": "2026-03-21T10:10:00Z",
     "concluded_at": "2026-03-21T10:10:00Z"
   }
+}
+```
+
+---
+
+### Assets
+
+资产是探索写操作的旁路图：它不改变 Fact / Intent 语义，只记录“存在什么”以及“哪些方向碰过它”。以下接口对 UI 与 dispatcher 直接开放；若请求带 `Authorization: Bearer <agent token>`，则按 token 作用域收紧。
+
+Agent token 由 dispatcher 在每个任务开始时申请，6 小时内有效，作用于单个项目；带 token 的写请求只能锚定到自己租约下的 Intent，`source` 取 token 的 worker，且不允许删除资产。
+
+资产在其他接口中的体现：`GET /api/projects/{project_id}` 的 `assets` 字段返回全部资产；Fact 与 Intent 带 `asset_ids`；conclude 时 Intent 的锚定资产继承到它产出的 Fact；fork 复制资产图（含父子关系）但不复制锚定；导出 YAML 增加 `assets` 段（含 coverage 汇总）。
+
+#### GET /api/projects/{project_id}/assets
+
+返回项目资产及覆盖统计。查询参数：`kind`、`coverage`（`all` / `untested` / `in_progress` / `tested`）、`q`（对 value 与 kind 的不区分大小写子串）、`limit`。`coverage` 统计始终基于全部资产，不受过滤影响。
+
+```json
+{
+  "assets": [
+    {
+      "id": "a002",
+      "kind": "subdomain",
+      "value": "a.example.com",
+      "parent_id": "a001",
+      "attrs": { "banner": "nginx" },
+      "source": "explorer@node-a",
+      "created_at": "2026-03-21T10:01:00Z",
+      "updated_at": "2026-03-21T10:01:00Z",
+      "intent_ids": ["i001"],
+      "fact_ids": ["f002"],
+      "coverage": "tested"
+    }
+  ],
+  "coverage": { "total": 2, "tested": 1, "in_progress": 0, "untested": 1 },
+  "kinds": ["root_domain", "subdomain", "ip", "service", "app", "endpoint"]
+}
+```
+
+#### POST /api/projects/{project_id}/assets
+
+创建或刷新一个资产（upsert）。已存在同 `(kind, value)` 时合并 `attrs`、更新 `updated_at`，不新建行；新建返回 `201`，刷新返回 `200`。
+
+```json
+{ "kind": "subdomain", "value": "a.example.com", "attrs": { "banner": "nginx" } }
+```
+
+`intent_ids` / `fact_ids` 可选，用于锚定；带 agent token 时忽略请求里的这两个字段，只锚定 token 对应的 Intent。`kind` 不在枚举内、`value` 为空或格式不合法返回 `422`；`parent_id` / `intent_ids` / `fact_ids` 指向不存在的行返回 `404`。
+
+#### GET /api/projects/{project_id}/assets/{asset_id}
+
+返回单个资产（含锚定与 coverage）。不存在返回 `404`。
+
+#### DELETE /api/projects/{project_id}/assets/{asset_id}
+
+删除资产及其锚定，子资产的 `parent_id` 置空。返回 `204`。带 agent token 时返回 `403`。
+
+#### POST /api/projects/{project_id}/intents/{intent_id}/agent_token
+
+为持有该 Intent 租约的 worker 签发资产 token。claim 规则与 heartbeat 相同，被他人占用返回 `409`。
+
+#### POST /api/projects/{project_id}/reason/agent_token
+
+为持有项目 reason 租约的 worker 签发资产 token（不绑定 Intent）。未持有租约返回 `409`。
+
+两个 token 接口的响应：
+
+```json
+{
+  "token": "…",
+  "project_id": "proj_001",
+  "intent_id": "i001",
+  "worker": "explorer@node-a",
+  "expires_at": "2026-03-21T16:00:00Z"
 }
 ```
 

@@ -28,9 +28,27 @@ export interface MCPServer {
   updated_at: string;
 }
 
+export type AssetKind = "root_domain" | "subdomain" | "ip" | "service" | "app" | "endpoint";
+export type AssetCoverage = "untested" | "in_progress" | "tested";
+
+export interface Asset {
+  id: string;
+  kind: AssetKind;
+  value: string;
+  parent_id: string | null;
+  attrs: Record<string, string>;
+  source: string;
+  created_at: string;
+  updated_at: string;
+  intent_ids: string[];
+  fact_ids: string[];
+  coverage: AssetCoverage;
+}
+
 export interface Fact {
   id: string;
   description: string;
+  asset_ids?: string[];
 }
 
 export interface Intent {
@@ -43,6 +61,7 @@ export interface Intent {
   last_heartbeat_at: string | null;
   created_at: string;
   concluded_at: string | null;
+  asset_ids?: string[];
 }
 
 export interface Hint {
@@ -78,6 +97,7 @@ export interface ProjectSummary extends ProjectMeta {
   working_intent_count: number;
   unclaimed_intent_count: number;
   hint_count: number;
+  asset_count?: number;
 }
 
 export interface ProjectDetail {
@@ -85,6 +105,7 @@ export interface ProjectDetail {
   facts: Fact[];
   intents: Intent[];
   hints: Hint[];
+  assets?: Asset[];
 }
 
 export interface ServerSettings {

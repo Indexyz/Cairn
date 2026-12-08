@@ -1270,7 +1270,7 @@ func (loop *Loop) projectRequiresBootstrap(project *protocol.ProjectDetail) bool
 }
 
 func (loop *Loop) createBootstrapIntent(projectID string) *protocol.Intent {
-	response := loop.client.CreateIntent(projectID, []string{"origin"}, bootstrapIntentDescription, bootstrapIntentCreator)
+	response := loop.client.CreateIntent(projectID, []string{"origin"}, bootstrapIntentDescription, bootstrapIntentCreator, nil)
 	if response.StatusCode == 403 {
 		log.Infof("project became inactive before bootstrap intent create project=%s", projectID)
 		return nil

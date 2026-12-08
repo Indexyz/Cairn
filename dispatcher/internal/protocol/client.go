@@ -31,8 +31,9 @@ func (result ApiResult) Ok() bool {
 
 // Fact is a graph node.
 type Fact struct {
-	ID          string `json:"id"`
-	Description string `json:"description"`
+	ID          string   `json:"id"`
+	Description string   `json:"description"`
+	AssetIDs    []string `json:"asset_ids"`
 }
 
 // Intent is a graph edge.
@@ -46,6 +47,22 @@ type Intent struct {
 	LastHeartbeatAt *string  `json:"last_heartbeat_at"`
 	CreatedAt       string   `json:"created_at"`
 	ConcludedAt     *string  `json:"concluded_at"`
+	AssetIDs        []string `json:"asset_ids"`
+}
+
+// Asset is one node of the project asset graph.
+type Asset struct {
+	ID        string            `json:"id"`
+	Kind      string            `json:"kind"`
+	Value     string            `json:"value"`
+	ParentID  *string           `json:"parent_id"`
+	Attrs     map[string]string `json:"attrs"`
+	Source    string            `json:"source"`
+	CreatedAt string            `json:"created_at"`
+	UpdatedAt string            `json:"updated_at"`
+	IntentIDs []string          `json:"intent_ids"`
+	FactIDs   []string          `json:"fact_ids"`
+	Coverage  string            `json:"coverage"`
 }
 
 // Hint is an out-of-band hint.
@@ -93,6 +110,7 @@ type ProjectDetail struct {
 	Facts   []Fact      `json:"facts"`
 	Intents []Intent    `json:"intents"`
 	Hints   []Hint      `json:"hints"`
+	Assets  []Asset     `json:"assets"`
 }
 
 // Settings are the server-side lease timeouts and scheduling caps.
@@ -309,10 +327,41 @@ func (client *Client) Complete(projectID string, from []string, description, wor
 		map[string]any{"from": from, "description": description, "worker": client.who(worker)})
 }
 
-// CreateIntent declares an unclaimed intent.
-func (client *Client) CreateIntent(projectID string, from []string, description, creator string) ApiResult {
-	return client.postJSON("/projects/"+projectID+"/intents",
-		map[string]any{"from": from, "description": description, "creator": creator, "worker": nil})
+// CreateIntent declares an unclaimed intent, optionally anchored to assets.
+func (client *Client) CreateIntent(projectID string, from []string, description, creator string, assetIDs []string) ApiResult {
+	payload := map[string]any{"from": from, "description": description, "creator": creator, "worker": nil}
+	if len(assetIDs) > 0 {
+		payload["asset_ids"] = assetIDs
+	}
+	return client.postJSON("/projects/"+projectID+"/intents", payload)
+}
+
+// AgentToken is a scoped token handed to the in-container asset tools.
+type AgentToken struct {
+	Token     string  `json:"token"`
+	ProjectID string  `json:"project_id"`
+	IntentID  *string `json:"intent_id"`
+	Worker    string  `json:"worker"`
+	ExpiresAt string  `json:"expires_at"`
+}
+
+// MintIntentAgentToken issues an asset token for a worker holding an intent lease.
+func (client *Client) MintIntentAgentToken(projectID, intentID, worker string) (*AgentToken, error) {
+	return client.mintAgentToken("/projects/"+projectID+"/intents/"+intentID+"/agent_token", worker)
+}
+
+// MintReasonAgentToken issues an asset token for a worker holding the reason lease.
+func (client *Client) MintReasonAgentToken(projectID, worker string) (*AgentToken, error) {
+	return client.mintAgentToken("/projects/"+projectID+"/reason/agent_token", worker)
+}
+
+func (client *Client) mintAgentToken(path, worker string) (*AgentToken, error) {
+	var token AgentToken
+	err := client.doJSON(http.MethodPost, path, map[string]any{"worker": client.who(worker)}, &token)
+	if err != nil {
+		return nil, err
+	}
+	return &token, nil
 }
 
 func (client *Client) getJSON(path string, target any) error {

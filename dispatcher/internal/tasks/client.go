@@ -16,7 +16,9 @@ type Client interface {
 	ReleaseReason(projectID, worker string) protocol.ApiResult
 	Conclude(projectID, intentID, worker, description string) protocol.ApiResult
 	Complete(projectID string, from []string, description, worker string) protocol.ApiResult
-	CreateIntent(projectID string, from []string, description, creator string) protocol.ApiResult
+	CreateIntent(projectID string, from []string, description, creator string, assetIDs []string) protocol.ApiResult
+	MintIntentAgentToken(projectID, intentID, worker string) (*protocol.AgentToken, error)
+	MintReasonAgentToken(projectID, worker string) (*protocol.AgentToken, error)
 }
 
 // Backend is the execution surface the task runners use.

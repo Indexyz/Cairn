@@ -69,8 +69,9 @@ func (settings *Settings) Validate() *ValidationError {
 
 // Fact is a graph node.
 type Fact struct {
-	ID          string `json:"id"`
-	Description string `json:"description"`
+	ID          string   `json:"id"`
+	Description string   `json:"description"`
+	AssetIDs    []string `json:"asset_ids"`
 }
 
 // Intent is a graph edge.
@@ -84,6 +85,7 @@ type Intent struct {
 	LastHeartbeatAt *string  `json:"last_heartbeat_at"`
 	CreatedAt       string   `json:"created_at"`
 	ConcludedAt     *string  `json:"concluded_at"`
+	AssetIDs        []string `json:"asset_ids"`
 }
 
 // Hint is an out-of-band hint.
@@ -124,6 +126,7 @@ type ProjectSummary struct {
 	WorkingIntentCount   int `json:"working_intent_count"`
 	UnclaimedIntentCount int `json:"unclaimed_intent_count"`
 	HintCount            int `json:"hint_count"`
+	AssetCount           int `json:"asset_count"`
 }
 
 // ProjectDetail is a full graph snapshot.
@@ -132,6 +135,7 @@ type ProjectDetail struct {
 	Facts   []Fact      `json:"facts"`
 	Intents []Intent    `json:"intents"`
 	Hints   []Hint      `json:"hints"`
+	Assets  []Asset     `json:"assets"`
 }
 
 // LoadSnapshot is the global lease load.
@@ -470,6 +474,7 @@ type CreateIntentRequest struct {
 	Description string   `json:"description"`
 	Creator     string   `json:"creator"`
 	Worker      *string  `json:"worker"`
+	AssetIDs    []string `json:"asset_ids"`
 }
 
 // Validate trims and checks the intent payload.
@@ -483,6 +488,13 @@ func (request *CreateIntentRequest) Validate() *ValidationError {
 			return fieldError("from", "fact ids must not be empty", item)
 		}
 		request.From[index] = text
+	}
+	if request.AssetIDs != nil {
+		assetIDs, validation := normalizeIDList("asset_ids", request.AssetIDs)
+		if validation != nil {
+			return validation
+		}
+		request.AssetIDs = assetIDs
 	}
 	return trimFields("description", &request.Description, "creator", &request.Creator, "worker", request.Worker)
 }
