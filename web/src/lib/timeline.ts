@@ -51,23 +51,68 @@ function resolveBucket(bucket: TimelineEvent[]): TimelineEvent[] {
     }
   }
 
-  const ready = bucket
-    .filter((event) => (incomingCount.get(event.id) ?? 0) === 0)
-    .sort((a, b) => Number(a.order) - Number(b.order));
+  // Binary min-heap keyed by Number(event.order) for O(K log K) topological sort.
+  const heap: TimelineEvent[] = [];
+  const pushHeap = (item: TimelineEvent) => {
+    heap.push(item);
+    let idx = heap.length - 1;
+    const itemOrder = Number(item.order);
+    while (idx > 0) {
+      const parent = (idx - 1) >> 1;
+      if (Number(heap[parent].order) <= itemOrder) break;
+      heap[idx] = heap[parent];
+      heap[parent] = item;
+      idx = parent;
+    }
+  };
+  const popHeap = (): TimelineEvent | undefined => {
+    if (heap.length === 0) return undefined;
+    const top = heap[0];
+    const last = heap.pop()!;
+    if (heap.length > 0) {
+      heap[0] = last;
+      const lastOrder = Number(last.order);
+      let idx = 0;
+      const len = heap.length;
+      while (true) {
+        const left = (idx << 1) + 1;
+        const right = left + 1;
+        let smallest = idx;
+        let smallestOrder = lastOrder;
+        if (left < len) {
+          const leftOrder = Number(heap[left].order);
+          if (leftOrder < smallestOrder) {
+            smallest = left;
+            smallestOrder = leftOrder;
+          }
+        }
+        if (right < len && Number(heap[right].order) < smallestOrder) {
+          smallest = right;
+        }
+        if (smallest === idx) break;
+        heap[idx] = heap[smallest];
+        heap[smallest] = last;
+        idx = smallest;
+      }
+    }
+    return top;
+  };
+
+  for (const event of bucket) {
+    if ((incomingCount.get(event.id) ?? 0) === 0) pushHeap(event);
+  }
   const ordered: TimelineEvent[] = [];
 
-  while (ready.length > 0) {
-    const event = ready.shift();
+  while (heap.length > 0) {
+    const event = popHeap();
     if (!event) break;
     ordered.push(event);
     for (const nextId of outgoing.get(event.id) ?? []) {
-      incomingCount.set(nextId, (incomingCount.get(nextId) ?? 0) - 1);
-      if (incomingCount.get(nextId) === 0) {
+      const remaining = (incomingCount.get(nextId) ?? 0) - 1;
+      incomingCount.set(nextId, remaining);
+      if (remaining === 0) {
         const next = eventById.get(nextId);
-        if (next) {
-          ready.push(next);
-          ready.sort((a, b) => Number(a.order) - Number(b.order));
-        }
+        if (next) pushHeap(next);
       }
     }
   }

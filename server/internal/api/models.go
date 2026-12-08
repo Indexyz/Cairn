@@ -25,21 +25,27 @@ func scanModel(scanner interface{ Scan(...any) error }) (*domain.WorkerModel, er
 	return model, nil
 }
 
-func listModels(ctx context.Context, conn *sql.Conn) ([]domain.WorkerModel, error) {
+func listModels(ctx context.Context, conn *sql.Conn, expire bool) ([]domain.WorkerModel, error) {
 	rows, err := conn.QueryContext(ctx, "SELECT name, type, task_types, max_running, priority, env FROM models ORDER BY priority, name")
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	models := []domain.WorkerModel{}
 	for rows.Next() {
 		model, err := scanModel(rows)
 		if err != nil {
+			rows.Close()
 			return nil, err
 		}
 		models = append(models, *model)
 	}
-	load, err := domain.BuildLoadSnapshot(ctx, conn)
+	rows.Close()
+	var load *domain.LoadSnapshot
+	if expire {
+		load, err = domain.BuildLoadSnapshot(ctx, conn)
+	} else {
+		load, err = domain.BuildLoadSnapshotReadOnly(ctx, conn)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -59,8 +65,8 @@ func insertModel(ctx context.Context, conn *sql.Conn, model *domain.WorkerModel,
 }
 
 func (app *App) listModels(w http.ResponseWriter, r *http.Request) error {
-	return app.tx(w, r, func(ctx context.Context, conn *sql.Conn) (int, any, error) {
-		models, err := listModels(ctx, conn)
+	return app.readWithExpiry(w, r, nil, func(ctx context.Context, conn *sql.Conn) (int, any, error) {
+		models, err := listModels(ctx, conn, false)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -169,7 +175,7 @@ func (app *App) replaceModels(w http.ResponseWriter, r *http.Request) error {
 				return 0, nil, err
 			}
 		}
-		models, err := listModels(ctx, conn)
+		models, err := listModels(ctx, conn, true)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -178,8 +184,8 @@ func (app *App) replaceModels(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (app *App) getLoad(w http.ResponseWriter, r *http.Request) error {
-	return app.tx(w, r, func(ctx context.Context, conn *sql.Conn) (int, any, error) {
-		load, err := domain.BuildLoadSnapshot(ctx, conn)
+	return app.readWithExpiry(w, r, nil, func(ctx context.Context, conn *sql.Conn) (int, any, error) {
+		load, err := domain.BuildLoadSnapshotReadOnly(ctx, conn)
 		if err != nil {
 			return 0, nil, err
 		}

@@ -40,7 +40,7 @@ func requireChannel(ctx context.Context, conn *sql.Conn, channelID string) (*dom
 }
 
 func (app *App) listChannels(w http.ResponseWriter, r *http.Request) error {
-	return app.tx(w, r, func(ctx context.Context, conn *sql.Conn) (int, any, error) {
+	return app.readOnly(w, r, func(ctx context.Context, conn *sql.Conn) (int, any, error) {
 		rows, err := conn.QueryContext(ctx,
 			"SELECT id, name, kind, enabled, events, config, created_at, updated_at FROM notification_channels ORDER BY created_at, id")
 		if err != nil {

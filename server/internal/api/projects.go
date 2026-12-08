@@ -12,27 +12,16 @@ import (
 )
 
 func (app *App) listProjects(w http.ResponseWriter, r *http.Request) error {
-	return app.tx(w, r, func(ctx context.Context, conn *sql.Conn) (int, any, error) {
-		if err := domain.ExpireWorkers(ctx, conn, nil); err != nil {
-			return 0, nil, err
-		}
-		if err := domain.ExpireReasonLeases(ctx, conn, nil); err != nil {
-			return 0, nil, err
-		}
+	return app.readWithExpiry(w, r, nil, func(ctx context.Context, conn *sql.Conn) (int, any, error) {
 		rows, err := conn.QueryContext(ctx, `
-			SELECT p.id, p.title, p.status, p.bootstrap_enabled, p.max_steps, p.network_allowlist_enabled, p.network_allowlist, p.schedule_id, p.created_at,
-			       p.reason_worker, p.reason_trigger, p.reason_started_at, p.reason_last_heartbeat_at,
-			       (SELECT COUNT(*) FROM facts WHERE project_id = p.id),
-			       (SELECT COUNT(*) FROM intents WHERE project_id = p.id),
-			       (SELECT COUNT(*) FROM intents WHERE project_id = p.id AND concluded_at IS NULL AND worker IS NOT NULL),
-			       (SELECT COUNT(*) FROM intents WHERE project_id = p.id AND concluded_at IS NULL AND worker IS NULL),
-			       (SELECT COUNT(*) FROM hints WHERE project_id = p.id)
-			FROM projects p ORDER BY p.created_at`)
+			SELECT id, title, status, bootstrap_enabled, max_steps, network_allowlist_enabled, network_allowlist, schedule_id, created_at,
+			       reason_worker, reason_trigger, reason_started_at, reason_last_heartbeat_at
+			FROM projects ORDER BY created_at`)
 		if err != nil {
 			return 0, nil, err
 		}
-		defer rows.Close()
 		summaries := []domain.ProjectSummary{}
+		indexByID := map[string]int{}
 		for rows.Next() {
 			row := &domain.ProjectRow{}
 			var bootstrap, allowlistEnabled int
@@ -40,13 +29,11 @@ func (app *App) listProjects(w http.ResponseWriter, r *http.Request) error {
 			var maxSteps sql.NullInt64
 			var scheduleID sql.NullString
 			var reasonWorker, reasonTrigger, reasonStarted, reasonHeartbeat sql.NullString
-			summary := domain.ProjectSummary{}
 			if err := rows.Scan(
 				&row.ID, &row.Title, &row.Status, &bootstrap, &maxSteps, &allowlistEnabled, &allowlistRaw, &scheduleID, &row.CreatedAt,
 				&reasonWorker, &reasonTrigger, &reasonStarted, &reasonHeartbeat,
-				&summary.FactCount, &summary.IntentCount, &summary.WorkingIntentCount,
-				&summary.UnclaimedIntentCount, &summary.HintCount,
 			); err != nil {
+				rows.Close()
 				return 0, nil, err
 			}
 			row.BootstrapEnabled = bootstrap != 0
@@ -76,9 +63,73 @@ func (app *App) listProjects(w http.ResponseWriter, r *http.Request) error {
 				value := reasonHeartbeat.String
 				row.ReasonLastHeartbeat = &value
 			}
-			summary.ProjectMeta = domain.ProjectMetaFromRow(row)
-			summaries = append(summaries, summary)
+			indexByID[row.ID] = len(summaries)
+			summaries = append(summaries, domain.ProjectSummary{ProjectMeta: domain.ProjectMetaFromRow(row)})
 		}
+		rows.Close()
+
+		if len(summaries) == 0 {
+			return http.StatusOK, summaries, nil
+		}
+
+		factCounts, err := conn.QueryContext(ctx, "SELECT project_id, COUNT(*) FROM facts GROUP BY project_id")
+		if err != nil {
+			return 0, nil, err
+		}
+		for factCounts.Next() {
+			var projectID string
+			var count int
+			if err := factCounts.Scan(&projectID, &count); err != nil {
+				factCounts.Close()
+				return 0, nil, err
+			}
+			if idx, ok := indexByID[projectID]; ok {
+				summaries[idx].FactCount = count
+			}
+		}
+		factCounts.Close()
+
+		intentCounts, err := conn.QueryContext(ctx, `
+			SELECT project_id,
+			       COUNT(*),
+			       COALESCE(SUM(CASE WHEN concluded_at IS NULL AND worker IS NOT NULL THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN concluded_at IS NULL AND worker IS NULL THEN 1 ELSE 0 END), 0)
+			FROM intents GROUP BY project_id`)
+		if err != nil {
+			return 0, nil, err
+		}
+		for intentCounts.Next() {
+			var projectID string
+			var total, working, unclaimed int
+			if err := intentCounts.Scan(&projectID, &total, &working, &unclaimed); err != nil {
+				intentCounts.Close()
+				return 0, nil, err
+			}
+			if idx, ok := indexByID[projectID]; ok {
+				summaries[idx].IntentCount = total
+				summaries[idx].WorkingIntentCount = working
+				summaries[idx].UnclaimedIntentCount = unclaimed
+			}
+		}
+		intentCounts.Close()
+
+		hintCounts, err := conn.QueryContext(ctx, "SELECT project_id, COUNT(*) FROM hints GROUP BY project_id")
+		if err != nil {
+			return 0, nil, err
+		}
+		for hintCounts.Next() {
+			var projectID string
+			var count int
+			if err := hintCounts.Scan(&projectID, &count); err != nil {
+				hintCounts.Close()
+				return 0, nil, err
+			}
+			if idx, ok := indexByID[projectID]; ok {
+				summaries[idx].HintCount = count
+			}
+		}
+		hintCounts.Close()
+
 		return http.StatusOK, summaries, nil
 	})
 }
@@ -219,14 +270,8 @@ func (app *App) forkProject(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (app *App) getProject(w http.ResponseWriter, r *http.Request) error {
-	return app.tx(w, r, func(ctx context.Context, conn *sql.Conn) (int, any, error) {
-		projectID := r.PathValue("project")
-		if err := domain.ExpireWorkers(ctx, conn, &projectID); err != nil {
-			return 0, nil, err
-		}
-		if err := domain.ExpireReasonLeases(ctx, conn, &projectID); err != nil {
-			return 0, nil, err
-		}
+	projectID := r.PathValue("project")
+	return app.readWithExpiry(w, r, &projectID, func(ctx context.Context, conn *sql.Conn) (int, any, error) {
 		project, err := domain.GetProjectOr404(ctx, conn, projectID)
 		if err != nil {
 			return 0, nil, err

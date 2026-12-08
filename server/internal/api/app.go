@@ -2,6 +2,8 @@
 package api
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"embed"
@@ -11,6 +13,7 @@ import (
 	"io/fs"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Indexyz/Cairn/server/internal/domain"
@@ -21,6 +24,24 @@ import (
 
 //go:embed all:static
 var staticFS embed.FS
+
+var (
+	indexHTMLOnce sync.Once
+	indexHTMLBody []byte
+	indexHTMLErr  error
+
+	errNeedsExpiry = errors.New("expired leases require write tx")
+
+	jsonBufPool = sync.Pool{
+		New: func() any { return bytes.NewBuffer(make([]byte, 0, 4096)) },
+	}
+	gzipWriterPool = sync.Pool{
+		New: func() any {
+			w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+			return w
+		},
+	}
+)
 
 // Version is reported by the server banner.
 const Version = "0.2.1"
@@ -34,6 +55,61 @@ type App struct {
 	// PublicURL is the externally reachable base URL used in notification links.
 	PublicURL string
 	Logger    func(format string, args ...any)
+
+	cacheMu sync.RWMutex
+	cache   responseCache
+}
+
+type cachedResponse struct {
+	contentType string
+	body        []byte
+	expiresAt   time.Time
+}
+
+type responseCache struct {
+	gen     uint64
+	entries map[string]cachedResponse
+}
+
+const maxCacheEntries = 256
+
+func (app *App) cacheGet(key string, gen uint64) (cachedResponse, bool) {
+	if gen%2 != 0 {
+		return cachedResponse{}, false
+	}
+	app.cacheMu.RLock()
+	if app.cache.gen != gen || app.cache.entries == nil {
+		app.cacheMu.RUnlock()
+		return cachedResponse{}, false
+	}
+	entry, ok := app.cache.entries[key]
+	app.cacheMu.RUnlock()
+	if !ok {
+		return cachedResponse{}, false
+	}
+	if !entry.expiresAt.IsZero() && !time.Now().UTC().Before(entry.expiresAt) {
+		return cachedResponse{}, false
+	}
+	return entry, true
+}
+
+func (app *App) cachePut(key string, gen uint64, entry cachedResponse) {
+	if gen%2 != 0 || app.DB.Generation() != gen {
+		return
+	}
+	if !entry.expiresAt.IsZero() && !time.Now().UTC().Before(entry.expiresAt) {
+		return
+	}
+	app.cacheMu.Lock()
+	if app.cache.gen != gen || app.cache.entries == nil {
+		app.cache.gen = gen
+		app.cache.entries = make(map[string]cachedResponse, 16)
+	} else if len(app.cache.entries) >= maxCacheEntries {
+		// Evict entire map rather than growing unbounded; entries are cheap to rebuild.
+		app.cache.entries = make(map[string]cachedResponse, 16)
+	}
+	app.cache.entries[key] = entry
+	app.cacheMu.Unlock()
 }
 
 // New builds the handler.
@@ -99,8 +175,14 @@ func (app *App) Handler() http.Handler {
 	mux.HandleFunc("GET /api/docs", app.serveDocs)
 	mux.HandleFunc("GET /", app.serveIndex)
 	assets, _ := fs.Sub(staticFS, "static")
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(assets))))
-	return app.accessLog(mux)
+	fileServer := http.StripPrefix("/static/", http.FileServer(http.FS(assets)))
+	mux.Handle("GET /static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/static/assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
+		fileServer.ServeHTTP(w, r)
+	}))
+	return app.accessLog(gzipMiddleware(mux))
 }
 
 type handlerFunc func(w http.ResponseWriter, r *http.Request) error
@@ -119,13 +201,77 @@ func (app *App) serveIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// History routing: every non-API path is a client route served by the SPA.
-	page, err := staticFS.ReadFile("static/index.html")
-	if err != nil {
-		writeError(w, err)
+	indexHTMLOnce.Do(func() {
+		indexHTMLBody, indexHTMLErr = staticFS.ReadFile("static/index.html")
+	})
+	if indexHTMLErr != nil {
+		writeError(w, indexHTMLErr)
 		return
 	}
 	w.Header().Set("content-type", "text/html; charset=utf-8")
-	_, _ = w.Write(page)
+	w.Header().Set("Cache-Control", "no-cache")
+	_, _ = w.Write(indexHTMLBody)
+}
+
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	gz          *gzip.Writer
+	wroteHeader bool
+	bypass      bool
+}
+
+func (g *gzipResponseWriter) WriteHeader(status int) {
+	if g.wroteHeader {
+		return
+	}
+	g.wroteHeader = true
+	if status == http.StatusNoContent || status == http.StatusNotModified || g.Header().Get("Content-Encoding") != "" {
+		g.bypass = true
+		g.ResponseWriter.WriteHeader(status)
+		return
+	}
+	g.Header().Del("Content-Length")
+	g.Header().Set("Content-Encoding", "gzip")
+	g.Header().Add("Vary", "Accept-Encoding")
+	g.ResponseWriter.WriteHeader(status)
+}
+
+func (g *gzipResponseWriter) Write(p []byte) (int, error) {
+	if !g.wroteHeader {
+		if g.Header().Get("Content-Type") == "" {
+			g.Header().Set("Content-Type", http.DetectContentType(p))
+		}
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.bypass {
+		return g.ResponseWriter.Write(p)
+	}
+	if g.gz == nil {
+		gz := gzipWriterPool.Get().(*gzip.Writer)
+		gz.Reset(g.ResponseWriter)
+		g.gz = gz
+	}
+	return g.gz.Write(p)
+}
+
+func (g *gzipResponseWriter) Close() {
+	if g.gz != nil {
+		_ = g.gz.Close()
+		gzipWriterPool.Put(g.gz)
+		g.gz = nil
+	}
+}
+
+func gzipMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		gzw := &gzipResponseWriter{ResponseWriter: w}
+		defer gzw.Close()
+		next.ServeHTTP(gzw, r)
+	})
 }
 
 func (app *App) accessLog(next http.Handler) http.Handler {
@@ -160,11 +306,151 @@ func (app *App) tx(w http.ResponseWriter, r *http.Request, fn func(ctx context.C
 	return nil
 }
 
+// readOnly executes a pure read handler on the concurrent WAL read pool,
+// serving cached encoded JSON when the DB generation has not changed.
+func (app *App) readOnly(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, conn *sql.Conn) (int, any, error)) error {
+	cacheKey := r.URL.Path
+	genBefore := app.DB.Generation()
+	if entry, ok := app.cacheGet(cacheKey, genBefore); ok {
+		w.Header().Set("content-type", entry.contentType)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(entry.body)
+		return nil
+	}
+
+	var status int
+	var body any
+	err := app.DB.Read(r.Context(), func(conn *sql.Conn) error {
+		var inner error
+		status, body, inner = fn(r.Context(), conn)
+		return inner
+	})
+	if err != nil {
+		return err
+	}
+	if status == http.StatusNoContent {
+		writeNoContent(w)
+		return nil
+	}
+	encoded := writeJSONCached(w, status, body)
+	if status == http.StatusOK && encoded != nil {
+		app.cachePut(cacheKey, genBefore, cachedResponse{
+			contentType: "application/json",
+			body:        encoded,
+		})
+	}
+	return nil
+}
+
+// readWithExpiry runs on the lock-free read pool unless an expired lease actually
+// exists, in which case it upgrades to a write transaction to expire stale leases first.
+// Successful 200 responses are cached by DB generation and bounded by the earliest
+// active lease expiry time.
+func (app *App) readWithExpiry(w http.ResponseWriter, r *http.Request, projectID *string, fn func(ctx context.Context, conn *sql.Conn) (int, any, error)) error {
+	cacheKey := r.URL.Path
+	genBefore := app.DB.Generation()
+	if entry, ok := app.cacheGet(cacheKey, genBefore); ok {
+		w.Header().Set("content-type", entry.contentType)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(entry.body)
+		return nil
+	}
+
+	var status int
+	var body any
+	var nextExpiry time.Time
+	err := app.DB.Read(r.Context(), func(conn *sql.Conn) error {
+		expired, exp, checkErr := domain.CheckLeaseExpiry(r.Context(), conn, projectID)
+		if checkErr != nil {
+			return checkErr
+		}
+		if expired {
+			return errNeedsExpiry
+		}
+		nextExpiry = exp
+		var inner error
+		status, body, inner = fn(r.Context(), conn)
+		return inner
+	})
+	if errors.Is(err, errNeedsExpiry) {
+		err = app.DB.WithTx(r.Context(), func(conn *sql.Conn) error {
+			if expErr := domain.ExpireWorkers(r.Context(), conn, projectID); expErr != nil {
+				return expErr
+			}
+			if expErr := domain.ExpireReasonLeases(r.Context(), conn, projectID); expErr != nil {
+				return expErr
+			}
+			_, exp, checkErr := domain.CheckLeaseExpiry(r.Context(), conn, projectID)
+			if checkErr == nil {
+				nextExpiry = exp
+			}
+			var inner error
+			status, body, inner = fn(r.Context(), conn)
+			return inner
+		})
+		genBefore = app.DB.Generation()
+	}
+	if err != nil {
+		return err
+	}
+	if status == http.StatusNoContent {
+		writeNoContent(w)
+		return nil
+	}
+	encoded := writeJSONCached(w, status, body)
+	if status == http.StatusOK && encoded != nil {
+		app.cachePut(cacheKey, genBefore, cachedResponse{
+			contentType: "application/json",
+			body:        encoded,
+			expiresAt:   nextExpiry,
+		})
+	}
+	return nil
+}
+
+func writeJSONCached(w http.ResponseWriter, status int, body any) []byte {
+	w.Header().Set("content-type", "application/json")
+	if body == nil {
+		w.WriteHeader(status)
+		return nil
+	}
+	buf := jsonBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	err := json.NewEncoder(buf).Encode(body)
+	var copyBytes []byte
+	if err == nil {
+		if status == http.StatusOK {
+			copyBytes = make([]byte, buf.Len())
+			copy(copyBytes, buf.Bytes())
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write(buf.Bytes())
+	} else {
+		w.WriteHeader(status)
+	}
+	if buf.Cap() <= 1<<20 {
+		jsonBufPool.Put(buf)
+	}
+	return copyBytes
+}
+
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("content-type", "application/json")
-	w.WriteHeader(status)
-	if body != nil {
-		_ = json.NewEncoder(w).Encode(body)
+	if body == nil {
+		w.WriteHeader(status)
+		return
+	}
+	buf := jsonBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	err := json.NewEncoder(buf).Encode(body)
+	if err == nil {
+		w.WriteHeader(status)
+		_, _ = w.Write(buf.Bytes())
+	} else {
+		w.WriteHeader(status)
+	}
+	if buf.Cap() <= 1<<20 {
+		jsonBufPool.Put(buf)
 	}
 }
 

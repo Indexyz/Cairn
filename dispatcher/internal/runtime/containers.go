@@ -36,6 +36,9 @@ type ContainerManager struct {
 
 	locksMu sync.Mutex
 	locks   map[string]*sync.Mutex
+
+	idsMu        sync.RWMutex
+	containerIDs map[string]string
 }
 
 // NewContainerManager connects to the local Docker daemon.
@@ -51,7 +54,33 @@ func NewContainerManager(containerConfig *config.ContainerConfig, instanceID str
 		guardReadyTimeout: 15 * time.Second,
 		guardPollInterval: 100 * time.Millisecond,
 		locks:             map[string]*sync.Mutex{},
+		containerIDs:      map[string]string{},
 	}, nil
+}
+
+func (manager *ContainerManager) cacheContainerID(name, id string) {
+	if id == "" {
+		return
+	}
+	manager.idsMu.Lock()
+	if manager.containerIDs == nil {
+		manager.containerIDs = map[string]string{}
+	}
+	manager.containerIDs[name] = id
+	manager.idsMu.Unlock()
+}
+
+func (manager *ContainerManager) cachedContainerID(name string) string {
+	manager.idsMu.RLock()
+	id := manager.containerIDs[name]
+	manager.idsMu.RUnlock()
+	return id
+}
+
+func (manager *ContainerManager) evictContainerID(name string) {
+	manager.idsMu.Lock()
+	delete(manager.containerIDs, name)
+	manager.idsMu.Unlock()
 }
 
 // Close releases the Docker client.
@@ -177,7 +206,7 @@ func (manager *ContainerManager) ensureRunningLocked(projectID, name string, pol
 
 	containerLog.Infof("creating container project=%s container=%s image=%s platform=%s allowlist=%t", projectID, name, manager.config.Image, platformLabel(manager.config.Platform), parsed.Enabled)
 	platform := manager.targetPlatform()
-	_, err = manager.api.ContainerCreate(context.Background(), &container.Config{
+	created, err := manager.api.ContainerCreate(context.Background(), &container.Config{
 		Image:  manager.config.Image,
 		Cmd:    []string{"sleep", "infinity"},
 		Labels: labels,
@@ -187,6 +216,7 @@ func (manager *ContainerManager) ensureRunningLocked(projectID, name string, pol
 		if startErr := manager.api.ContainerStart(context.Background(), name, container.StartOptions{}); startErr != nil {
 			return "", startErr
 		}
+		manager.cacheContainerID(name, created.ID)
 		return name, nil
 	}
 	if !isNameConflict(err) {
@@ -382,14 +412,17 @@ func (manager *ContainerManager) inspectContainer(name string) (container.Inspec
 	inspect, err := manager.api.ContainerInspect(context.Background(), name)
 	if err != nil {
 		if errdefs.IsNotFound(err) {
+			manager.evictContainerID(name)
 			return container.InspectResponse{}, false, nil
 		}
 		return container.InspectResponse{}, false, fmt.Errorf("failed to inspect container %s: %w", name, err)
 	}
+	manager.cacheContainerID(name, inspect.ID)
 	return inspect, true, nil
 }
 
 func (manager *ContainerManager) forceRemove(name string) error {
+	manager.evictContainerID(name)
 	err := manager.api.ContainerRemove(context.Background(), name, container.RemoveOptions{Force: true})
 	if err != nil && !errdefs.IsNotFound(err) {
 		return err
@@ -435,6 +468,7 @@ func (manager *ContainerManager) cleanupCompletedNamed(projectID, name string) b
 	}
 	if manager.config.CompletedAction == config.CompletedRemove {
 		containerLog.Infof("removing completed project container project=%s container=%s", projectID, name)
+		manager.evictContainerID(name)
 		if err := manager.api.ContainerRemove(context.Background(), name, container.RemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
 			containerLog.Warnf("failed to remove container=%s error=%s", name, err)
 			return false
@@ -489,6 +523,7 @@ func (manager *ContainerManager) cleanupOrphanNamed(name string) bool {
 		return err == nil
 	}
 	containerLog.Infof("removing orphan project container container=%s state=%s", name, *state)
+	manager.evictContainerID(name)
 	if err := manager.api.ContainerRemove(context.Background(), name, container.RemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
 		containerLog.Warnf("failed to remove orphan container=%s error=%s", name, err)
 		return false
@@ -553,9 +588,14 @@ func (manager *ContainerManager) needsStoppedCleanupNamed(name string) bool {
 
 // BuildExecProcess wraps the command in the timeout coreutil.
 func (manager *ContainerManager) BuildExecProcess(containerName string, env map[string]string, command []string, timeoutSeconds int, killAfterSeconds int) (ExecProcess, error) {
-	inspect, err := manager.api.ContainerInspect(context.Background(), containerName)
-	if err != nil {
-		return nil, fmt.Errorf("container not found: %s", containerName)
+	containerID := manager.cachedContainerID(containerName)
+	if containerID == "" {
+		inspect, err := manager.api.ContainerInspect(context.Background(), containerName)
+		if err != nil {
+			return nil, fmt.Errorf("container not found: %s", containerName)
+		}
+		containerID = inspect.ID
+		manager.cacheContainerID(containerName, containerID)
 	}
 	argv := []string{}
 	if timeoutSeconds > 0 {
@@ -565,7 +605,7 @@ func (manager *ContainerManager) BuildExecProcess(containerName string, env map[
 		argv = append(argv, "timeout", "-k", fmt.Sprintf("%ds", killAfterSeconds), fmt.Sprintf("%ds", timeoutSeconds))
 	}
 	argv = append(argv, command...)
-	return NewManagedProcess(manager.api, inspect.ID, containerName, argv, env), nil
+	return NewManagedProcess(manager.api, containerID, containerName, argv, env), nil
 }
 
 // WriteTextFile copies content into the container through a tar archive.
@@ -574,11 +614,17 @@ func (manager *ContainerManager) WriteTextFile(containerName, target, content st
 	if err != nil {
 		return err
 	}
-	inspect, err := manager.api.ContainerInspect(context.Background(), containerName)
-	if err != nil {
-		return fmt.Errorf("container not found: %s", containerName)
+	containerID := manager.cachedContainerID(containerName)
+	if containerID == "" {
+		inspect, err := manager.api.ContainerInspect(context.Background(), containerName)
+		if err != nil {
+			return fmt.Errorf("container not found: %s", containerName)
+		}
+		containerID = inspect.ID
+		manager.cacheContainerID(containerName, containerID)
 	}
-	if err := manager.api.CopyToContainer(context.Background(), inspect.ID, archivePath, bytes.NewReader(payload), container.CopyToContainerOptions{}); err != nil {
+	if err := manager.api.CopyToContainer(context.Background(), containerID, archivePath, bytes.NewReader(payload), container.CopyToContainerOptions{}); err != nil {
+		manager.evictContainerID(containerName)
 		return fmt.Errorf("failed to write container file %s: %w", target, err)
 	}
 	return nil

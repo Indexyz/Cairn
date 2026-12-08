@@ -24,11 +24,15 @@ func ExtractJSONObject(text string) (map[string]any, error) {
 		if object, ok := decodeObject(segment); ok {
 			return object, nil
 		}
-		for index, char := range segment {
-			if char != '{' {
+		for index := 0; index < len(segment); index++ {
+			if segment[index] != '{' {
 				continue
 			}
-			if object, ok := decodePrefix(segment[index:]); ok {
+			end := findBalancedObjectEnd(segment, index)
+			if end < 0 {
+				continue
+			}
+			if object, ok := decodeObject(segment[index : end+1]); ok {
 				return object, nil
 			}
 		}
@@ -38,27 +42,67 @@ func ExtractJSONObject(text string) (map[string]any, error) {
 
 func candidateSegments(text string) []string {
 	segments := []string{strings.TrimSpace(text)}
-	for _, match := range fencedBlock.FindAllStringSubmatch(text, -1) {
-		segments = append(segments, strings.TrimSpace(match[1]))
+	if strings.Contains(text, "```") {
+		for _, match := range fencedBlock.FindAllStringSubmatch(text, -1) {
+			segments = append(segments, strings.TrimSpace(match[1]))
+		}
 	}
 	return segments
 }
 
-func decodeObject(text string) (map[string]any, bool) {
-	var value any
-	if err := json.Unmarshal([]byte(text), &value); err != nil {
-		return nil, false
+func findBalancedObjectEnd(s string, start int) int {
+	n := len(s)
+	// Fast reject: valid JSON objects must have `}` or `"` as the first non-whitespace token after `{`.
+	probe := start + 1
+	for probe < n {
+		c := s[probe]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+			probe++
+			continue
+		}
+		break
 	}
-	object, ok := value.(map[string]any)
-	return object, ok
+	if probe >= n || (s[probe] != '"' && s[probe] != '}') {
+		return -1
+	}
+
+	depth := 0
+	inString := false
+	escaped := false
+	for i := start; i < n; i++ {
+		c := s[i]
+		if inString {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
-func decodePrefix(text string) (map[string]any, bool) {
-	decoder := json.NewDecoder(strings.NewReader(text))
-	var value any
-	if err := decoder.Decode(&value); err != nil {
+func decodeObject(text string) (map[string]any, bool) {
+	if len(text) < 2 || text[0] != '{' || text[len(text)-1] != '}' {
 		return nil, false
 	}
-	object, ok := value.(map[string]any)
-	return object, ok
+	var value map[string]any
+	if err := json.Unmarshal([]byte(text), &value); err != nil || value == nil {
+		return nil, false
+	}
+	return value, true
 }

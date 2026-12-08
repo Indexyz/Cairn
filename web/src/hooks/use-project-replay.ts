@@ -70,26 +70,35 @@ export function useProjectReplay({ project, projectId, getTimeline, onStart, onE
   }, []);
 
   function buildReplayFrames(source: ProjectDetail): ReplayState["frames"] {
-    const origin = source.facts.find((fact) => fact.id === "origin");
-    const goal = source.facts.find((fact) => fact.id === "goal");
-    const working: ProjectDetail = {
-      project: { ...clone(source.project), status: "active", reason: null },
-      facts: [origin, goal].filter((fact): fact is NonNullable<typeof fact> => Boolean(fact)).map(clone),
-      intents: [],
-      hints: [],
-    };
-
+    const sourceFacts = new Map(source.facts.map((fact) => [fact.id, fact]));
     const sourceIntents = new Map(source.intents.map((intent) => [intent.id, intent]));
+    const sourceHints = new Map(source.hints.map((hint) => [hint.id, hint]));
+
+    const origin = sourceFacts.get("origin");
+    const goal = sourceFacts.get("goal");
+    let currentProject: ProjectDetail["project"] = {
+      ...clone(source.project),
+      status: "active",
+      reason: null,
+    };
+    let currentFacts = [origin, goal].filter((fact): fact is NonNullable<typeof fact> => Boolean(fact));
+    let currentIntents: ProjectDetail["intents"] = [];
+    let currentHints: ProjectDetail["hints"] = [];
+
+    const seenFacts = new Set(currentFacts.map((fact) => fact.id));
+    const seenHints = new Set<string>();
+    const intentIndexById = new Map<string, number>();
+
     const events: TimelineEvent[] = [];
 
     for (const event of getTimeline()) {
       if (event.type !== "intent_declared" || !event.intentId) {
-        events.push(clone(event));
+        events.push(event);
         continue;
       }
       const intent = sourceIntents.get(event.intentId);
       events.push({
-        ...clone(event),
+        ...event,
         id: `reason-started-${event.intentId}`,
         type: "reason_started",
         timestamp: intent?.created_at ?? event.timestamp,
@@ -97,10 +106,10 @@ export function useProjectReplay({ project, projectId, getTimeline, onStart, onE
         targetType: "reason",
         order: `${event.order}.reason`,
       });
-      events.push(clone(event));
+      events.push(event);
       if (!intent?.worker) continue;
       events.push({
-        ...clone(event),
+        ...event,
         id: `intent-running-${intent.id}`,
         type: "intent_running",
         timestamp: intent.last_heartbeat_at ?? intent.created_at,
@@ -111,81 +120,107 @@ export function useProjectReplay({ project, projectId, getTimeline, onStart, onE
 
     const frames: ReplayState["frames"] = [];
     for (const event of events) {
-      applyReplayEvent(working, source, event);
-      frames.push({ event: clone(event), project: clone(working) });
+      const intent = event.intentId ? sourceIntents.get(event.intentId) : undefined;
+      if (event.type === "project_created") {
+        currentProject = { ...currentProject, title: source.project.title, status: "active" };
+      } else if (event.type === "hint_added") {
+        const hint = sourceHints.get(event.targetId);
+        if (hint && !seenHints.has(hint.id)) {
+          seenHints.add(hint.id);
+          currentHints = [...currentHints, hint];
+        }
+      } else if (event.type === "reason_started") {
+        currentProject = {
+          ...currentProject,
+          reason: {
+            worker: event.actor,
+            trigger: "new_facts",
+            started_at: event.timestamp,
+            last_heartbeat_at: event.timestamp,
+          },
+        };
+      } else if (event.type === "intent_declared") {
+        if (intent) {
+          currentProject = { ...currentProject, reason: null };
+          if (!intentIndexById.has(intent.id)) {
+            intentIndexById.set(intent.id, currentIntents.length);
+            currentIntents = [
+              ...currentIntents,
+              {
+                id: intent.id,
+                from: intent.from,
+                to: null,
+                description: intent.description,
+                creator: intent.creator,
+                worker: null,
+                last_heartbeat_at: null,
+                created_at: intent.created_at,
+                concluded_at: null,
+              },
+            ];
+          }
+        }
+      } else if (event.type === "intent_running") {
+        if (intent) {
+          const idx = intentIndexById.get(intent.id);
+          if (idx !== undefined) {
+            const nextIntents = currentIntents.slice();
+            nextIntents[idx] = {
+              ...nextIntents[idx],
+              worker: intent.worker ?? intent.creator,
+              last_heartbeat_at: intent.last_heartbeat_at ?? intent.created_at,
+            };
+            currentIntents = nextIntents;
+          }
+        }
+      } else if (event.type === "intent_concluded" || event.type === "project_completed") {
+        if (intent) {
+          const idx = intentIndexById.get(intent.id);
+          if (idx !== undefined) {
+            const nextIntents = currentIntents.slice();
+            nextIntents[idx] = {
+              ...nextIntents[idx],
+              to: intent.to,
+              worker: intent.worker ?? intent.creator,
+              last_heartbeat_at: intent.last_heartbeat_at,
+              concluded_at: intent.concluded_at,
+            };
+            currentIntents = nextIntents;
+          }
+          if (event.type === "project_completed") {
+            currentProject = { ...currentProject, status: "completed" };
+          } else if (intent.to) {
+            const produced = sourceFacts.get(intent.to);
+            if (produced && !seenFacts.has(produced.id)) {
+              seenFacts.add(produced.id);
+              currentFacts = [...currentFacts, produced];
+            }
+          }
+        }
+      }
+
+      frames.push({
+        event,
+        project: {
+          project: currentProject,
+          facts: currentFacts,
+          intents: currentIntents,
+          hints: currentHints,
+        },
+      });
     }
     if (frames.length > 0) {
-      const last = frames[frames.length - 1].project;
-      last.project.status = source.project.status;
-      last.project.reason = clone(source.project.reason);
+      const last = frames[frames.length - 1];
+      last.project = {
+        ...last.project,
+        project: {
+          ...last.project.project,
+          status: source.project.status,
+          reason: source.project.reason,
+        },
+      };
     }
     return frames;
-  }
-
-  function applyReplayEvent(target: ProjectDetail, source: ProjectDetail, event: TimelineEvent) {
-    const intent = event.intentId ? source.intents.find((item) => item.id === event.intentId) : null;
-    if (event.type === "project_created") {
-      target.project.title = source.project.title;
-      target.project.status = "active";
-      return;
-    }
-    if (event.type === "hint_added") {
-      const hint = source.hints.find((item) => item.id === event.targetId);
-      if (hint && !target.hints.some((item) => item.id === hint.id)) target.hints.push(clone(hint));
-      return;
-    }
-    if (event.type === "reason_started") {
-      target.project.reason = {
-        worker: event.actor,
-        trigger: "new_facts",
-        started_at: event.timestamp,
-        last_heartbeat_at: event.timestamp,
-      };
-      return;
-    }
-    if (event.type === "intent_declared") {
-      if (!intent) return;
-      target.project.reason = null;
-      if (!target.intents.some((item) => item.id === intent.id)) {
-        target.intents.push({
-          id: intent.id,
-          from: [...intent.from],
-          to: null,
-          description: intent.description,
-          creator: intent.creator,
-          worker: null,
-          last_heartbeat_at: null,
-          created_at: intent.created_at,
-          concluded_at: null,
-        });
-      }
-      return;
-    }
-    if (event.type === "intent_running") {
-      if (!intent) return;
-      const replayIntent = target.intents.find((item) => item.id === intent.id);
-      if (!replayIntent) return;
-      replayIntent.worker = intent.worker ?? intent.creator;
-      replayIntent.last_heartbeat_at = intent.last_heartbeat_at ?? intent.created_at;
-      return;
-    }
-    if (event.type !== "intent_concluded" && event.type !== "project_completed") return;
-    if (!intent) return;
-    const replayIntent = target.intents.find((item) => item.id === intent.id);
-    if (replayIntent) {
-      replayIntent.to = intent.to;
-      replayIntent.worker = intent.worker ?? intent.creator;
-      replayIntent.last_heartbeat_at = intent.last_heartbeat_at;
-      replayIntent.concluded_at = intent.concluded_at;
-    }
-    if (event.type === "project_completed") {
-      target.project.status = "completed";
-      return;
-    }
-    const produced = source.facts.find((fact) => fact.id === intent.to);
-    if (produced && !target.facts.some((fact) => fact.id === produced.id)) {
-      target.facts.push(clone(produced));
-    }
   }
 
   async function startReplay() {
@@ -209,7 +244,7 @@ export function useProjectReplay({ project, projectId, getTimeline, onStart, onE
       };
       stateRef.current = next;
       setReplay(next);
-      handlers.current.onFrame(clone(frames[0].project));
+      handlers.current.onFrame(frames[0].project);
       setReplayVersion((value) => value + 1);
       scheduleReplayTick(next);
     } catch (error) {
@@ -221,7 +256,7 @@ export function useProjectReplay({ project, projectId, getTimeline, onStart, onE
   useEffect(() => {
     if (!replay.active) return;
     const frame = replay.frames[replay.frameIndex];
-    if (frame) handlers.current.onFrame(clone(frame.project));
+    if (frame) handlers.current.onFrame(frame.project);
   }, [replay.active, replay.frameIndex, replay.frames]);
 
   useEffect(() => {

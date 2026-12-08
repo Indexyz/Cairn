@@ -57,6 +57,62 @@ func TestCronNextNeverFires(t *testing.T) {
 	}
 }
 
+func TestCronNextMatchesMinuteScanAcrossDST(t *testing.T) {
+	refNext := func(c *Cron, after time.Time, loc *time.Location) (time.Time, bool) {
+		cursor := after.In(loc).Truncate(time.Minute).Add(time.Minute)
+		for step := 0; step < 40*24*60; step++ {
+			if c.matches(cursor) {
+				return cursor, true
+			}
+			cursor = cursor.Add(time.Minute)
+		}
+		return time.Time{}, false
+	}
+
+	zones := []string{"UTC", "America/New_York", "Europe/London", "Asia/Shanghai"}
+	exprs := []string{
+		"*/15 * * * *",
+		"30 2 * * *",
+		"0 1 * * *",
+		"15 2 8 3 *",
+		"45 1 1 11 *",
+		"0 0 13 * FRI",
+		"5 0 * * SUN",
+	}
+	starts := []time.Time{
+		time.Date(2026, 3, 7, 23, 0, 0, 0, time.UTC),  // right before US spring-forward DST
+		time.Date(2026, 3, 28, 23, 0, 0, 0, time.UTC), // right before UK spring-forward DST
+		time.Date(2026, 10, 24, 23, 0, 0, 0, time.UTC),
+		time.Date(2026, 11, 1, 4, 0, 0, 0, time.UTC), // right before US fall-back DST
+	}
+
+	for _, zoneName := range zones {
+		loc, err := time.LoadLocation(zoneName)
+		if err != nil {
+			t.Skipf("timezone %s unavailable: %v", zoneName, err)
+		}
+		for _, expr := range exprs {
+			cron, err := ParseCron(expr)
+			if err != nil {
+				t.Fatalf("parse %q: %v", expr, err)
+			}
+			for _, start := range starts {
+				want, ok := refNext(cron, start, loc)
+				if !ok {
+					continue
+				}
+				got, err := cron.Next(start, loc)
+				if err != nil {
+					t.Fatalf("%s %q after %s: err=%v", zoneName, expr, start, err)
+				}
+				if !got.Equal(want) {
+					t.Fatalf("%s %q after %s: got %s, want %s", zoneName, expr, start, got, want)
+				}
+			}
+		}
+	}
+}
+
 func TestScheduleNextRunRendersUTC(t *testing.T) {
 	schedule := &Schedule{Cron: "0 9 * * *", Timezone: "Asia/Shanghai"}
 	next, err := schedule.NextRun(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))

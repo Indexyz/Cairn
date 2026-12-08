@@ -7,18 +7,27 @@ import (
 	"encoding/json"
 	"io/fs"
 	"strings"
+	"sync"
 )
 
 //go:embed prompts
 var promptsFS embed.FS
 
+var promptCache sync.Map
+
 // Load reads a prompt group resource from the embedded prompt tree.
 func Load(group, name string) (string, error) {
-	data, err := fs.ReadFile(promptsFS, "prompts/"+group+"/"+name)
+	key := "prompts/" + group + "/" + name
+	if cached, ok := promptCache.Load(key); ok {
+		return cached.(string), nil
+	}
+	data, err := fs.ReadFile(promptsFS, key)
 	if err != nil {
 		return "", err
 	}
-	return string(data), nil
+	text := string(data)
+	promptCache.Store(key, text)
+	return text, nil
 }
 
 // GroupExists reports whether a prompt group is embedded.
@@ -27,13 +36,16 @@ func GroupExists(group string) bool {
 	return err == nil && info.IsDir()
 }
 
-// Render replaces `{key}` placeholders with their values.
+// Render replaces `{key}` placeholders with their values in a single pass.
 func Render(template string, replacements map[string]string) string {
-	text := template
-	for key, value := range replacements {
-		text = strings.ReplaceAll(text, "{"+key+"}", value)
+	if len(replacements) == 0 {
+		return template
 	}
-	return text
+	pairs := make([]string, 0, len(replacements)*2)
+	for key, value := range replacements {
+		pairs = append(pairs, "{"+key+"}", value)
+	}
+	return strings.NewReplacer(pairs...).Replace(template)
 }
 
 // FormatJSONBlock renders pretty JSON with two-space indentation and no HTML escaping.

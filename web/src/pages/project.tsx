@@ -115,8 +115,17 @@ function useProjectPage() {
 
   useEffect(() => {
     if (replay.active) return;
-    const timer = window.setInterval(() => void load(projectId), 5000);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void load(projectId);
+    }, 5000);
+    const onVisibility = () => {
+      if (!document.hidden) void load(projectId);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [projectId, replay.active, load]);
 
   const timelineSource = project;

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -46,7 +47,7 @@ func WorkerModelName(worker *string) *string {
 	return &name
 }
 
-// BuildLoadSnapshot counts every live lease.
+// BuildLoadSnapshot counts every live lease after expiring stale ones.
 func BuildLoadSnapshot(ctx context.Context, conn *sql.Conn) (*LoadSnapshot, error) {
 	if err := ExpireWorkers(ctx, conn, nil); err != nil {
 		return nil, err
@@ -54,12 +55,13 @@ func BuildLoadSnapshot(ctx context.Context, conn *sql.Conn) (*LoadSnapshot, erro
 	if err := ExpireReasonLeases(ctx, conn, nil); err != nil {
 		return nil, err
 	}
+	return BuildLoadSnapshotReadOnly(ctx, conn)
+}
+
+// BuildLoadSnapshotReadOnly counts every live lease without mutating the database.
+// Callers must ensure stale leases have already been checked or expired.
+func BuildLoadSnapshotReadOnly(ctx context.Context, conn *sql.Conn) (*LoadSnapshot, error) {
 	snapshot := &LoadSnapshot{Projects: map[string]int{}, Workers: map[string]int{}}
-	type lease struct {
-		project string
-		worker  *string
-	}
-	var leases []lease
 
 	claimed, err := conn.QueryContext(ctx, "SELECT project_id, worker FROM intents WHERE concluded_at IS NULL AND worker IS NOT NULL")
 	if err != nil {
@@ -72,8 +74,14 @@ func BuildLoadSnapshot(ctx context.Context, conn *sql.Conn) (*LoadSnapshot, erro
 			claimed.Close()
 			return nil, err
 		}
-		value := worker.String
-		leases = append(leases, lease{project, &value})
+		snapshot.Projects[project]++
+		if worker.Valid {
+			value := worker.String
+			if model := WorkerModelName(&value); model != nil {
+				snapshot.Workers[*model]++
+			}
+		}
+		snapshot.RunningTasks++
 	}
 	claimed.Close()
 
@@ -88,18 +96,17 @@ func BuildLoadSnapshot(ctx context.Context, conn *sql.Conn) (*LoadSnapshot, erro
 			reasoning.Close()
 			return nil, err
 		}
-		value := worker.String
-		leases = append(leases, lease{project, &value})
+		snapshot.Projects[project]++
+		if worker.Valid {
+			value := worker.String
+			if model := WorkerModelName(&value); model != nil {
+				snapshot.Workers[*model]++
+			}
+		}
+		snapshot.RunningTasks++
 	}
 	reasoning.Close()
 
-	for _, item := range leases {
-		snapshot.Projects[item.project]++
-		if model := WorkerModelName(item.worker); model != nil {
-			snapshot.Workers[*model]++
-		}
-	}
-	snapshot.RunningTasks = len(leases)
 	snapshot.RunningProjects = len(snapshot.Projects)
 	return snapshot, nil
 }
@@ -120,25 +127,20 @@ func NextScheduleID(ctx context.Context, conn *sql.Conn) (string, error) {
 }
 
 func nextCounter(ctx context.Context, conn *sql.Conn, name, prefix string) (string, error) {
-	if _, err := conn.ExecContext(ctx, "UPDATE counters SET value = value + 1 WHERE name = ?", name); err != nil {
-		return "", err
-	}
 	var value int
-	if err := conn.QueryRowContext(ctx, "SELECT value FROM counters WHERE name = ?", name).Scan(&value); err != nil {
+	if err := conn.QueryRowContext(ctx, "UPDATE counters SET value = value + 1 WHERE name = ? RETURNING value", name).Scan(&value); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("%s%03d", prefix, value), nil
 }
 
 func nextScopedID(ctx context.Context, conn *sql.Conn, projectID, kind, prefix string) (string, error) {
-	if _, err := conn.ExecContext(ctx, "INSERT OR IGNORE INTO scoped_counters (project_id, kind, value) VALUES (?, ?, 0)", projectID, kind); err != nil {
-		return "", err
-	}
-	if _, err := conn.ExecContext(ctx, "UPDATE scoped_counters SET value = value + 1 WHERE project_id = ? AND kind = ?", projectID, kind); err != nil {
-		return "", err
-	}
 	var value int
-	if err := conn.QueryRowContext(ctx, "SELECT value FROM scoped_counters WHERE project_id = ? AND kind = ?", projectID, kind).Scan(&value); err != nil {
+	if err := conn.QueryRowContext(ctx,
+		`INSERT INTO scoped_counters (project_id, kind, value) VALUES (?, ?, 1)
+		 ON CONFLICT(project_id, kind) DO UPDATE SET value = value + 1
+		 RETURNING value`,
+		projectID, kind).Scan(&value); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("%s%03d", prefix, value), nil
@@ -285,13 +287,43 @@ func CheckProjectCompleted(ctx context.Context, conn *sql.Conn, projectID string
 
 // ValidateFactsExist checks each fact id.
 func ValidateFactsExist(ctx context.Context, conn *sql.Conn, projectID string, factIDs []string) error {
-	for _, factID := range factIDs {
+	if len(factIDs) == 0 {
+		return nil
+	}
+	if len(factIDs) == 1 {
 		var one int
-		if err := conn.QueryRowContext(ctx, "SELECT 1 FROM facts WHERE id = ? AND project_id = ?", factID, projectID).Scan(&one); err != nil {
+		if err := conn.QueryRowContext(ctx, "SELECT 1 FROM facts WHERE id = ? AND project_id = ?", factIDs[0], projectID).Scan(&one); err != nil {
 			if err == sql.ErrNoRows {
-				return NotFound("Fact " + factID + " not found")
+				return NotFound("Fact " + factIDs[0] + " not found")
 			}
 			return err
+		}
+		return nil
+	}
+	placeholders := strings.Repeat("?,", len(factIDs))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, 0, len(factIDs)+1)
+	args = append(args, projectID)
+	for _, factID := range factIDs {
+		args = append(args, factID)
+	}
+	rows, err := conn.QueryContext(ctx, "SELECT id FROM facts WHERE project_id = ? AND id IN ("+placeholders+")", args...)
+	if err != nil {
+		return err
+	}
+	found := make(map[string]struct{}, len(factIDs))
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		found[id] = struct{}{}
+	}
+	rows.Close()
+	for _, factID := range factIDs {
+		if _, ok := found[factID]; !ok {
+			return NotFound("Fact " + factID + " not found")
 		}
 	}
 	return nil
@@ -335,13 +367,21 @@ func scanIntent(scanner interface{ Scan(...any) error }) (*IntentRow, error) {
 	if err := scanner.Scan(&row.ID, &toFact, &row.Description, &row.Creator, &worker, &heartbeat, &row.CreatedAt, &concluded); err != nil {
 		return nil, err
 	}
-	for source, target := range map[*sql.NullString]**string{
-		&toFact: &row.ToFactID, &worker: &row.Worker, &heartbeat: &row.LastHeartbeatAt, &concluded: &row.ConcludedAt,
-	} {
-		if source.Valid {
-			value := source.String
-			*target = &value
-		}
+	if toFact.Valid {
+		value := toFact.String
+		row.ToFactID = &value
+	}
+	if worker.Valid {
+		value := worker.String
+		row.Worker = &value
+	}
+	if heartbeat.Valid {
+		value := heartbeat.String
+		row.LastHeartbeatAt = &value
+	}
+	if concluded.Valid {
+		value := concluded.String
+		row.ConcludedAt = &value
 	}
 	return row, nil
 }
@@ -442,24 +482,47 @@ func IntentToModel(ctx context.Context, conn *sql.Conn, row *IntentRow, projectI
 	}, nil
 }
 
-// BuildIntents renders every intent of a project.
+// BuildIntents renders every intent of a project in two indexed queries instead of N+1.
 func BuildIntents(ctx context.Context, conn *sql.Conn, projectID string) ([]Intent, error) {
 	rows, err := conn.QueryContext(ctx, "SELECT "+intentColumns+" FROM intents WHERE project_id = ? ORDER BY created_at", projectID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	intents := []Intent{}
 	for rows.Next() {
 		row, err := scanIntent(rows)
 		if err != nil {
+			rows.Close()
 			return nil, err
 		}
-		intent, err := IntentToModel(ctx, conn, row, projectID)
-		if err != nil {
+		intents = append(intents, Intent{
+			ID: row.ID, From: []string{}, To: row.ToFactID, Description: row.Description, Creator: row.Creator,
+			Worker: row.Worker, LastHeartbeatAt: row.LastHeartbeatAt, CreatedAt: row.CreatedAt, ConcludedAt: row.ConcludedAt,
+		})
+	}
+	rows.Close()
+	if len(intents) == 0 {
+		return intents, nil
+	}
+
+	sourceRows, err := conn.QueryContext(ctx, "SELECT intent_id, fact_id FROM intent_sources WHERE project_id = ? ORDER BY rowid", projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer sourceRows.Close()
+
+	byID := make(map[string]int, len(intents))
+	for i := range intents {
+		byID[intents[i].ID] = i
+	}
+	for sourceRows.Next() {
+		var intentID, factID string
+		if err := sourceRows.Scan(&intentID, &factID); err != nil {
 			return nil, err
 		}
-		intents = append(intents, *intent)
+		if idx, ok := byID[intentID]; ok {
+			intents[idx].From = append(intents[idx].From, factID)
+		}
 	}
 	return intents, nil
 }
@@ -470,21 +533,96 @@ func getTimeout(ctx context.Context, conn *sql.Conn, column string) (int, error)
 	return value, err
 }
 
+func getTimeouts(ctx context.Context, conn *sql.Conn) (intentTimeout, reasonTimeout int, err error) {
+	err = conn.QueryRowContext(ctx, "SELECT intent_timeout, reason_timeout FROM settings WHERE rowid = 1").Scan(&intentTimeout, &reasonTimeout)
+	return intentTimeout, reasonTimeout, err
+}
+
+func cutoffTimestamp(now time.Time, timeoutSeconds int) string {
+	return now.UTC().Add(-time.Duration(timeoutSeconds) * time.Second).Format("2006-01-02T15:04:05Z")
+}
+
+// CheckLeaseExpiry checks via partial indexes whether any intent or reason lease
+// is already expired, and returns the earliest future instant at which an active
+// lease could expire (zero when no active leases exist).
+func CheckLeaseExpiry(ctx context.Context, conn *sql.Conn, projectID *string) (expired bool, nextExpiry time.Time, err error) {
+	intentTimeout, reasonTimeout, err := getTimeouts(ctx, conn)
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	now := time.Now().UTC()
+	intentCutoff := cutoffTimestamp(now, intentTimeout)
+	reasonCutoff := cutoffTimestamp(now, reasonTimeout)
+
+	var minIntent, minReason sql.NullString
+	if projectID == nil {
+		err = conn.QueryRowContext(ctx, `
+			SELECT
+				(SELECT MIN(last_heartbeat_at) FROM intents WHERE to_fact_id IS NULL AND worker IS NOT NULL AND last_heartbeat_at IS NOT NULL),
+				(SELECT MIN(reason_last_heartbeat_at) FROM projects WHERE reason_worker IS NOT NULL AND reason_last_heartbeat_at IS NOT NULL)`).
+			Scan(&minIntent, &minReason)
+	} else {
+		err = conn.QueryRowContext(ctx, `
+			SELECT
+				(SELECT MIN(last_heartbeat_at) FROM intents WHERE project_id = ? AND to_fact_id IS NULL AND worker IS NOT NULL AND last_heartbeat_at IS NOT NULL),
+				(SELECT reason_last_heartbeat_at FROM projects WHERE id = ? AND reason_worker IS NOT NULL AND reason_last_heartbeat_at IS NOT NULL)`,
+			*projectID, *projectID).
+			Scan(&minIntent, &minReason)
+	}
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	if minIntent.Valid {
+		if minIntent.String < intentCutoff {
+			return true, time.Time{}, nil
+		}
+		if ts, parseErr := time.Parse("2006-01-02T15:04:05Z", minIntent.String); parseErr == nil {
+			exp := ts.Add(time.Duration(intentTimeout) * time.Second)
+			if nextExpiry.IsZero() || exp.Before(nextExpiry) {
+				nextExpiry = exp
+			}
+		} else {
+			nextExpiry = now
+		}
+	}
+	if minReason.Valid {
+		if minReason.String < reasonCutoff {
+			return true, time.Time{}, nil
+		}
+		if ts, parseErr := time.Parse("2006-01-02T15:04:05Z", minReason.String); parseErr == nil {
+			exp := ts.Add(time.Duration(reasonTimeout) * time.Second)
+			if nextExpiry.IsZero() || exp.Before(nextExpiry) {
+				nextExpiry = exp
+			}
+		} else {
+			nextExpiry = now
+		}
+	}
+	return false, nextExpiry, nil
+}
+
+// HasExpiredLeases checks via partial indexes whether any intent or reason lease is stale.
+func HasExpiredLeases(ctx context.Context, conn *sql.Conn, projectID *string) (bool, error) {
+	expired, _, err := CheckLeaseExpiry(ctx, conn, projectID)
+	return expired, err
+}
+
 // ExpireWorkers releases stale intent claims.
 func ExpireWorkers(ctx context.Context, conn *sql.Conn, projectID *string) error {
 	timeout, err := getTimeout(ctx, conn, "intent_timeout")
 	if err != nil {
 		return err
 	}
-	query := `UPDATE intents SET worker = NULL
-		WHERE to_fact_id IS NULL AND worker IS NOT NULL AND last_heartbeat_at IS NOT NULL
-		  AND (julianday(?) - julianday(last_heartbeat_at)) * 86400 > ?`
-	params := []any{UtcNow(), timeout}
+	cutoff := cutoffTimestamp(time.Now(), timeout)
 	if projectID != nil {
-		query = query + " AND project_id = ?"
-		params = append(params, *projectID)
+		_, err = conn.ExecContext(ctx, `UPDATE intents SET worker = NULL
+			WHERE project_id = ? AND to_fact_id IS NULL AND worker IS NOT NULL AND last_heartbeat_at IS NOT NULL
+			  AND last_heartbeat_at < ?`, *projectID, cutoff)
+		return err
 	}
-	_, err = conn.ExecContext(ctx, query, params...)
+	_, err = conn.ExecContext(ctx, `UPDATE intents SET worker = NULL
+		WHERE to_fact_id IS NULL AND worker IS NOT NULL AND last_heartbeat_at IS NOT NULL
+		  AND last_heartbeat_at < ?`, cutoff)
 	return err
 }
 
@@ -494,16 +632,18 @@ func ExpireReasonLeases(ctx context.Context, conn *sql.Conn, projectID *string) 
 	if err != nil {
 		return err
 	}
-	query := `UPDATE projects
+	cutoff := cutoffTimestamp(time.Now(), timeout)
+	if projectID != nil {
+		_, err = conn.ExecContext(ctx, `UPDATE projects
+			SET reason_worker = NULL, reason_trigger = NULL, reason_started_at = NULL, reason_last_heartbeat_at = NULL
+			WHERE id = ? AND reason_worker IS NOT NULL AND reason_last_heartbeat_at IS NOT NULL
+			  AND reason_last_heartbeat_at < ?`, *projectID, cutoff)
+		return err
+	}
+	_, err = conn.ExecContext(ctx, `UPDATE projects
 		SET reason_worker = NULL, reason_trigger = NULL, reason_started_at = NULL, reason_last_heartbeat_at = NULL
 		WHERE reason_worker IS NOT NULL AND reason_last_heartbeat_at IS NOT NULL
-		  AND (julianday(?) - julianday(reason_last_heartbeat_at)) * 86400 > ?`
-	params := []any{UtcNow(), timeout}
-	if projectID != nil {
-		query = query + " AND id = ?"
-		params = append(params, *projectID)
-	}
-	_, err = conn.ExecContext(ctx, query, params...)
+		  AND reason_last_heartbeat_at < ?`, cutoff)
 	return err
 }
 

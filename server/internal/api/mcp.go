@@ -66,7 +66,7 @@ func insertMCPServer(ctx context.Context, conn *sql.Conn, server *domain.MCPServ
 }
 
 func (app *App) listMCP(w http.ResponseWriter, r *http.Request) error {
-	return app.tx(w, r, func(ctx context.Context, conn *sql.Conn) (int, any, error) {
+	return app.readOnly(w, r, func(ctx context.Context, conn *sql.Conn) (int, any, error) {
 		servers, err := listMCPServers(ctx, conn)
 		if err != nil {
 			return 0, nil, err

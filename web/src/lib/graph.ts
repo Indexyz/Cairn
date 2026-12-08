@@ -398,19 +398,30 @@ export function layoutOpts(mode: LayoutMode, animate = true): LayoutOptions {
 export function collectFactLineage(project: ProjectDetail, factId: string) {
   const upstreamFacts = new Set<string>();
   const upstreamIntents = new Set<string>();
+  const intentsByTarget = new Map<string, Intent[]>();
+  const intentsById = new Map<string, Intent>();
+
+  for (const intent of project.intents) {
+    intentsById.set(intent.id, intent);
+    if (intent.to) {
+      const list = intentsByTarget.get(intent.to);
+      if (list) list.push(intent);
+      else intentsByTarget.set(intent.to, [intent]);
+    }
+  }
 
   const walkFact = (id: string) => {
     if (upstreamFacts.has(id)) return;
     upstreamFacts.add(id);
-    for (const intent of project.intents) {
-      if (intent.to === id) walkIntent(intent.id);
-    }
+    const incoming = intentsByTarget.get(id);
+    if (!incoming) return;
+    for (const intent of incoming) walkIntent(intent.id);
   };
 
   const walkIntent = (intentId: string) => {
     if (upstreamIntents.has(intentId)) return;
     upstreamIntents.add(intentId);
-    const intent = project.intents.find((item) => item.id === intentId);
+    const intent = intentsById.get(intentId);
     if (!intent) return;
     for (const source of intent.from) walkFact(source);
   };
@@ -435,20 +446,22 @@ function collectIntentElements(intent: Intent, nodeIds: Set<string>, edgeIds: Se
 export function highlightIntent(cy: Core, project: ProjectDetail, intentId: string, selectedFacts: string[]) {
   const intent = project.intents.find((item) => item.id === intentId);
   if (!intent) return;
-  cy.elements().removeClass("highlight focus faded");
 
   const nodeIds = new Set<string>();
   const edgeIds = new Set<string>();
   collectIntentElements(intent, nodeIds, edgeIds);
 
-  const nodes = cy.nodes().filter((node) => nodeIds.has(node.id()));
-  const edges = cy.edges().filter((edge) => edgeIds.has(edge.id()));
-  nodes.addClass("highlight");
-  edges.addClass("focus");
+  cy.batch(() => {
+    cy.elements().removeClass("highlight focus faded");
+    const nodes = cy.nodes().filter((node) => nodeIds.has(node.id()));
+    const edges = cy.edges().filter((edge) => edgeIds.has(edge.id()));
+    nodes.addClass("highlight");
+    edges.addClass("focus");
 
-  const visible = nodes.add(edges);
-  cy.elements().not(visible).addClass("faded");
-  syncFactSelections(cy, selectedFacts);
+    const visible = nodes.add(edges);
+    cy.elements().not(visible).addClass("faded");
+    syncFactSelections(cy, selectedFacts);
+  });
 }
 
 export function highlightFact(cy: Core, project: ProjectDetail, factId: string, selectedFacts: string[]) {
@@ -462,41 +475,49 @@ export function highlightFact(cy: Core, project: ProjectDetail, factId: string, 
     if (intent) collectIntentElements(intent, nodeIds, edgeIds);
   }
 
-  cy.elements().removeClass("highlight focus faded");
-  const nodes = cy.nodes().filter((node) => nodeIds.has(node.id()));
-  const edges = cy.edges().filter((edge) => edgeIds.has(edge.id()));
-  const focusNode = cy.getElementById(factId);
+  cy.batch(() => {
+    cy.elements().removeClass("highlight focus faded");
+    const nodes = cy.nodes().filter((node) => nodeIds.has(node.id()));
+    const edges = cy.edges().filter((edge) => edgeIds.has(edge.id()));
+    const focusNode = cy.getElementById(factId);
 
-  nodes.addClass("highlight");
-  edges.addClass("highlight");
-  focusNode.addClass("focus");
+    nodes.addClass("highlight");
+    edges.addClass("highlight");
+    focusNode.addClass("focus");
 
-  const visible = nodes.add(edges).add(focusNode);
-  cy.elements().not(visible).addClass("faded");
-  syncFactSelections(cy, selectedFacts);
+    const visible = nodes.add(edges).add(focusNode);
+    cy.elements().not(visible).addClass("faded");
+    syncFactSelections(cy, selectedFacts);
+  });
 }
 
 export function highlightGroup(cy: Core, groupId: string, selectedFacts: string[]) {
-  cy.elements().removeClass("highlight focus faded");
-  const node = cy.getElementById(groupId);
-  if (node.length === 0) return;
-  const edges = node.connectedEdges();
-  node.addClass("highlight focus");
-  edges.addClass("highlight");
-  const visible = node.add(edges).add(edges.sources());
-  cy.elements().not(visible).addClass("faded");
-  syncFactSelections(cy, selectedFacts);
+  cy.batch(() => {
+    cy.elements().removeClass("highlight focus faded");
+    const node = cy.getElementById(groupId);
+    if (node.length === 0) return;
+    const edges = node.connectedEdges();
+    node.addClass("highlight focus");
+    edges.addClass("highlight");
+    const visible = node.add(edges).add(edges.sources());
+    cy.elements().not(visible).addClass("faded");
+    syncFactSelections(cy, selectedFacts);
+  });
 }
 
 export function syncFactSelections(cy: Core, selectedFacts: string[]) {
-  cy.nodes().removeClass("selected-fact");
-  for (const factId of selectedFacts) {
-    const node = cy.getElementById(factId);
-    if (node.length > 0) node.addClass("selected-fact");
-  }
+  cy.batch(() => {
+    cy.nodes().removeClass("selected-fact");
+    for (const factId of selectedFacts) {
+      const node = cy.getElementById(factId);
+      if (node.length > 0) node.addClass("selected-fact");
+    }
+  });
 }
 
 export function highlightMultiFact(cy: Core, selectedFacts: string[]) {
-  cy.elements().removeClass("highlight focus faded selected-fact");
-  syncFactSelections(cy, selectedFacts);
+  cy.batch(() => {
+    cy.elements().removeClass("highlight focus faded selected-fact");
+    syncFactSelections(cy, selectedFacts);
+  });
 }

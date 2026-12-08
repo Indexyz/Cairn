@@ -104,6 +104,8 @@ type Loop struct {
 	projectCursor        int
 	settingsChecked      bool
 	startupChecked       bool
+	lastWorkerSig        string
+	wake                 chan struct{}
 	stop                 chan struct{}
 	done                 chan struct{}
 	stopOnce             sync.Once
@@ -128,6 +130,7 @@ func New(configPath string) (*Loop, error) {
 		cleanupPending:       map[string]bool{},
 		inactiveCleanupDone:  map[string]string{},
 		logState:             map[string]string{},
+		wake:                 make(chan struct{}, 1),
 		stop:                 make(chan struct{}),
 		done:                 make(chan struct{}),
 	}
@@ -170,7 +173,16 @@ func (loop *Loop) Close() {
 		}
 		loop.reapFutures()
 		loop.reapCleanupFutures()
-		time.Sleep(50 * time.Millisecond)
+		if loop.wake != nil {
+			timer := time.NewTimer(50 * time.Millisecond)
+			select {
+			case <-loop.wake:
+				timer.Stop()
+			case <-timer.C:
+			}
+		} else {
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 	loop.backend.Close()
 	loop.client.Close()
@@ -193,17 +205,47 @@ func (loop *Loop) Run(once bool) error {
 		if loop.stopped() {
 			return nil
 		}
-		if err := loop.syncMCP(false); err != nil {
+		// Fetch independent server snapshots concurrently to cut 5 sequential RTTs down to 1.
+		var (
+			mcpServers []protocol.MCPServer
+			mcpErr     error
+			models     []protocol.WorkerModel
+			modelsErr  error
+			settings   *protocol.Settings
+			settingsErr error
+			load       *protocol.LoadSnapshot
+			loadErr    error
+			summaries  []protocol.ProjectSummary
+			projErr    error
+			wg         sync.WaitGroup
+		)
+		wg.Add(5)
+		go func() { defer wg.Done(); mcpServers, mcpErr = loop.client.ListMCP() }()
+		go func() { defer wg.Done(); models, modelsErr = loop.client.ListModels() }()
+		go func() { defer wg.Done(); settings, settingsErr = loop.client.GetSettings() }()
+		go func() { defer wg.Done(); load, loadErr = loop.client.GetLoad() }()
+		go func() { defer wg.Done(); summaries, projErr = loop.client.ListProjects() }()
+		wg.Wait()
+
+		if mcpErr != nil {
+			log.Warnf("failed to reload mcp servers error=%s", mcpErr)
+		} else if err := loop.applyMCP(mcpServers); err != nil {
 			log.Warnf("failed to reload mcp servers error=%s", err)
 		}
-		if err := loop.syncWorkers(false); err != nil {
+		if modelsErr != nil {
+			log.Warnf("failed to reload worker models error=%s", modelsErr)
+		} else if err := loop.applyWorkers(models); err != nil {
 			log.Warnf("failed to reload worker models error=%s", err)
 		}
-		if err := loop.refreshSettings(); err != nil {
+		if settingsErr != nil {
 			if !loop.settingsChecked {
-				return err
+				return settingsErr
 			}
-			log.Warnf("failed to refresh server settings error=%s", err)
+			log.Warnf("failed to refresh server settings error=%s", settingsErr)
+		} else if settings != nil {
+			loop.mu.Lock()
+			loop.serverSettings = *settings
+			loop.mu.Unlock()
 		}
 		if !loop.settingsChecked {
 			if err := loop.validateServerSettings(); err != nil {
@@ -213,13 +255,18 @@ func (loop *Loop) Run(once bool) error {
 		}
 		loop.reapFutures()
 		loop.reapCleanupFutures()
-		loop.refreshGlobalLoad()
-		summaries, err := loop.client.ListProjects()
-		if err != nil {
+		if loadErr != nil {
+			log.Warnf("failed to refresh global load error=%s", loadErr)
+		} else if load != nil {
+			loop.mu.Lock()
+			loop.globalLoad = *load
+			loop.mu.Unlock()
+		}
+		if projErr != nil {
 			if once {
-				return err
+				return projErr
 			}
-			log.Warnf("dispatcher server request failed error=%s retry_in=%ds", err, loop.Config.Runtime.Interval)
+			log.Warnf("dispatcher server request failed error=%s retry_in=%ds", projErr, loop.Config.Runtime.Interval)
 			loop.sleep(time.Duration(loop.Config.Runtime.Interval) * time.Second)
 			continue
 		}
@@ -263,8 +310,18 @@ func (loop *Loop) stopped() bool {
 	}
 }
 
+func (loop *Loop) notifyWake() {
+	if loop.wake == nil {
+		return
+	}
+	select {
+	case loop.wake <- struct{}{}:
+	default:
+	}
+}
+
 func (loop *Loop) sleep(duration time.Duration) {
-	if loop.stop == nil {
+	if loop.stop == nil && loop.wake == nil {
 		time.Sleep(duration)
 		return
 	}
@@ -272,6 +329,7 @@ func (loop *Loop) sleep(duration time.Duration) {
 	defer timer.Stop()
 	select {
 	case <-loop.stop:
+	case <-loop.wake:
 	case <-timer.C:
 	}
 }
@@ -402,6 +460,10 @@ func (loop *Loop) syncMCP(seed bool) error {
 		servers = seeded
 		log.Infof("seeded %d mcp server(s) from %s", len(servers), loop.configPath)
 	}
+	return loop.applyMCP(servers)
+}
+
+func (loop *Loop) applyMCP(servers []protocol.MCPServer) error {
 	payload := ""
 	if len(servers) > 0 {
 		encoded, err := encodeMCPConfig(servers)
@@ -455,7 +517,6 @@ func encodeMCPConfig(servers []protocol.MCPServer) (string, error) {
 }
 
 func (loop *Loop) syncWorkers(seed bool) error {
-	previous := workerSignature(loop.Config.Workers)
 	models, err := loop.client.ListModels()
 	if err != nil {
 		return err
@@ -468,9 +529,18 @@ func (loop *Loop) syncWorkers(seed bool) error {
 		models = seeded
 		log.Infof("seeded %d worker model(s) from %s", len(models), loop.configPath)
 	}
+	return loop.applyWorkers(models)
+}
+
+func (loop *Loop) applyWorkers(models []protocol.WorkerModel) error {
+	previous := loop.lastWorkerSig
+	if previous == "" && len(loop.Config.Workers) > 0 {
+		previous = workerSignature(loop.Config.Workers)
+	}
 
 	if len(models) == 0 {
 		loop.Config.Workers = nil
+		loop.lastWorkerSig = ""
 		loop.workerUnhealthyUntil = map[string]float64{}
 		loop.workerRejectedUntil = map[string]float64{}
 		loop.logChanged("workers/idle", logging.Warning, "no worker models configured, idling until models are added in the UI or in dispatch.yaml")
@@ -478,10 +548,11 @@ func (loop *Loop) syncWorkers(seed bool) error {
 	}
 	loop.clearLogState("workers/idle")
 
+	mcpPayload := loop.mcpSnapshot()
 	workers := make([]config.WorkerConfig, 0, len(models))
 	for _, model := range models {
 		worker := model.WorkerConfig
-		merged := map[string]string{}
+		merged := make(map[string]string, len(loop.Config.CommonEnv)+len(worker.Env)+1)
 		for key, value := range loop.Config.CommonEnv {
 			merged[key] = value
 		}
@@ -489,10 +560,8 @@ func (loop *Loop) syncWorkers(seed bool) error {
 			merged[key] = value
 		}
 		worker.Env = merged
-		if _, exists := worker.Env["MCP_CONFIG"]; !exists {
-			if payload := loop.mcpSnapshot(); payload != "" {
-				worker.Env["MCP_CONFIG"] = payload
-			}
+		if _, exists := worker.Env["MCP_CONFIG"]; !exists && mcpPayload != "" {
+			worker.Env["MCP_CONFIG"] = mcpPayload
 		}
 		if loop.Config.Runtime.Execution == config.ExecutionContainer {
 			var missing []string
@@ -508,7 +577,9 @@ func (loop *Loop) syncWorkers(seed bool) error {
 		workers = append(workers, worker)
 	}
 	loop.Config.Workers = workers
-	if workerSignature(workers) == previous {
+	currentSig := workerSignature(workers)
+	loop.lastWorkerSig = currentSig
+	if currentSig == previous {
 		return nil
 	}
 	names := make([]string, 0, len(workers))
@@ -661,15 +732,22 @@ func (loop *Loop) dispatchAvailable(summaries []protocol.ProjectSummary) {
 	idleProjects = loop.orderedProjects(idleProjects)
 	loop.mu.Unlock()
 
+	exhausted := make(map[string]bool, len(runnable))
 	dispatched := true
 	for dispatched && loop.globalRunningTasks() < loop.maxWorkers() {
 		dispatched = false
 		for index := range runningProjects {
-			if loop.tryDispatchProject(&runningProjects[index]) {
+			summary := &runningProjects[index]
+			if exhausted[summary.ID] {
+				continue
+			}
+			if loop.tryDispatchProject(summary) {
 				dispatched = true
 				if loop.globalRunningTasks() >= loop.maxWorkers() {
 					return
 				}
+			} else {
+				exhausted[summary.ID] = true
 			}
 		}
 		if dispatched {
@@ -680,14 +758,19 @@ func (loop *Loop) dispatchAvailable(summaries []protocol.ProjectSummary) {
 			return
 		}
 		for index := range idleProjects {
+			summary := &idleProjects[index]
+			if exhausted[summary.ID] {
+				continue
+			}
 			if loop.globalRunningProjects(runnable) >= loop.maxRunningProjects() {
 				loop.logChanged("dispatch/idle-limit", logging.Info, "stop idle project dispatch because max_running_projects reached running_projects=%d", loop.globalRunningProjects(runnable))
 				return
 			}
-			if loop.tryDispatchProject(&idleProjects[index]) {
+			if loop.tryDispatchProject(summary) {
 				dispatched = true
 				break
 			}
+			exhausted[summary.ID] = true
 		}
 	}
 }
@@ -727,6 +810,15 @@ func (loop *Loop) tryDispatchProject(summary *protocol.ProjectSummary) bool {
 	}
 	if loop.projectRunningTaskCount(summary.ID) >= loop.maxProjectWorkers() {
 		loop.logChanged(skipScope+":max_project_workers", logging.Info, "skip project=%s because max_project_workers reached running_tasks=%v", summary.ID, loop.projectRunningTaskSummary(summary.ID))
+		return false
+	}
+	if loop.canSkipProjectFetch(summary) {
+		if summary.Reason != nil {
+			loop.logChanged(skipScope+":reason_claimed", logging.Debug, "skip reason project=%s because reason is already claimed by %s", summary.ID, summary.Reason.Worker)
+		} else {
+			loop.logChanged(skipScope+":graph_unchanged", logging.Debug, "skip reason project=%s because reason state unchanged facts=%d hints=%d open_intents=%d intents=%d",
+				summary.ID, summary.FactCount, summary.HintCount, summary.WorkingIntentCount+summary.UnclaimedIntentCount, summary.IntentCount)
+		}
 		return false
 	}
 
@@ -794,6 +886,33 @@ func (loop *Loop) tryDispatchProject(summary *protocol.ProjectSummary) bool {
 	loop.logChanged(skipScope+":graph_unchanged", logging.Debug, "skip reason project=%s because reason state unchanged facts=%d hints=%d open_intents=%d intents=%d",
 		summary.ID, len(project.Facts), len(project.Hints), loop.projectOpenIntentCount(project), len(project.Intents))
 	return false
+}
+
+func (loop *Loop) canSkipProjectFetch(summary *protocol.ProjectSummary) bool {
+	// Initial projects always have exactly 2 facts (origin + goal); fetch to inspect bootstrap/initial state.
+	if summary.FactCount <= 2 {
+		return false
+	}
+	if summary.UnclaimedIntentCount > 0 {
+		return false
+	}
+	if summary.Reason != nil {
+		return true
+	}
+	loop.mu.Lock()
+	checkpoint, ok := loop.reasonCheckpoints[summary.ID]
+	loop.mu.Unlock()
+	if !ok {
+		return false
+	}
+	openIntentCount := summary.WorkingIntentCount + summary.UnclaimedIntentCount
+	if summary.FactCount > checkpoint.FactCount || summary.HintCount > checkpoint.HintCount {
+		return false
+	}
+	if checkpoint.OpenIntentCount > 0 && openIntentCount == 0 {
+		return false
+	}
+	return true
 }
 
 func newestIntentBefore(current, candidate *protocol.Intent) bool {
@@ -1210,6 +1329,9 @@ func (loop *Loop) submit(task *RunningTask, run func() string) {
 				outcome = "failed"
 			}
 			task.done <- outcome
+			if outcome == "success" || outcome == "cancelled" {
+				loop.notifyWake()
+			}
 		}()
 		outcome = run()
 	}()
@@ -1271,29 +1393,47 @@ func (loop *Loop) reapFutures() {
 }
 
 func (loop *Loop) queueContainerCleanups(summaries []protocol.ProjectSummary) {
-	for _, summary := range summaries {
+	for index := range summaries {
+		summary := summaries[index]
 		switch summary.Status {
 		case "completed":
-			loop.queueCleanup(summary.ID, &summary.Status, loop.backend.NeedsCompletedCleanup(summary.ID), func() bool {
-				return loop.backend.CleanupCompleted(summary.ID)
+			status := summary.Status
+			id := summary.ID
+			loop.queueCleanup(id, &status, func() bool {
+				return loop.backend.NeedsCompletedCleanup(id)
+			}, func() bool {
+				return loop.backend.CleanupCompleted(id)
 			})
 		case "stopped":
-			loop.queueCleanup(summary.ID, &summary.Status, loop.backend.NeedsStoppedCleanup(summary.ID), func() bool {
-				return loop.backend.CleanupStopped(summary.ID)
+			status := summary.Status
+			id := summary.ID
+			loop.queueCleanup(id, &status, func() bool {
+				return loop.backend.NeedsStoppedCleanup(id)
+			}, func() bool {
+				return loop.backend.CleanupStopped(id)
 			})
 		}
 	}
 }
 
-func (loop *Loop) queueCleanup(projectID string, targetStatus *string, needed bool, run func() bool) {
+func (loop *Loop) queueCleanup(projectID string, targetStatus *string, needed func() bool, run func() bool) {
 	container := loop.backend.ContainerName(projectID)
 	loop.mu.Lock()
 	if loop.inactiveCleanupDone[projectID] == *targetStatus || loop.cleanupPending[container] {
 		loop.mu.Unlock()
 		return
 	}
-	if !needed {
+	loop.mu.Unlock()
+
+	if !needed() {
+		loop.mu.Lock()
 		loop.inactiveCleanupDone[projectID] = *targetStatus
+		loop.mu.Unlock()
+		return
+	}
+
+	loop.mu.Lock()
+	if loop.inactiveCleanupDone[projectID] == *targetStatus || loop.cleanupPending[container] {
 		loop.mu.Unlock()
 		return
 	}
@@ -1309,6 +1449,7 @@ func (loop *Loop) queueCleanup(projectID string, targetStatus *string, needed bo
 				success = false
 			}
 			task.done <- success
+			loop.notifyWake()
 		}()
 		success = run()
 	}()

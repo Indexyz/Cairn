@@ -3,13 +3,13 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
-
-	"gopkg.in/yaml.v3"
 
 	"github.com/Indexyz/Cairn/server/internal/domain"
 )
@@ -54,9 +54,13 @@ func formatExportTimestamp(value *string) *string {
 	if value == nil || *value == "" {
 		return value
 	}
-	parsed, err := time.Parse(time.RFC3339, strings.Replace(*value, "Z", "+00:00", 1))
+	raw := *value
+	parsed, err := time.Parse("2006-01-02T15:04:05Z", raw)
 	if err != nil {
-		return value
+		parsed, err = time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return value
+		}
 	}
 	formatted := parsed.Local().Format("2006-01-02 15:04:05")
 	return &formatted
@@ -69,13 +73,7 @@ type exportData struct {
 	intents []domain.Intent
 }
 
-func loadExport(ctx context.Context, conn *sql.Conn, projectID string) (*exportData, error) {
-	if err := domain.ExpireWorkers(ctx, conn, &projectID); err != nil {
-		return nil, err
-	}
-	if err := domain.ExpireReasonLeases(ctx, conn, &projectID); err != nil {
-		return nil, err
-	}
+func loadExportReadOnly(ctx context.Context, conn *sql.Conn, projectID string) (*exportData, error) {
 	project, err := domain.GetProjectOr404(ctx, conn, projectID)
 	if err != nil {
 		return nil, err
@@ -126,31 +124,70 @@ func (app *App) exportProject(w http.ResponseWriter, r *http.Request) error {
 	if format != "yaml" && format != "timeline" {
 		return domain.BadRequest("Supported formats: yaml, timeline")
 	}
-	var text string
-	if err := app.DB.Read(r.Context(), func(conn *sql.Conn) error {
-		data, err := loadExport(r.Context(), conn, r.PathValue("project"))
-		if err != nil {
-			return err
-		}
-		if format == "timeline" {
-			text = renderTimeline(data)
-			return nil
-		}
-		encoded, err := renderYAML(data)
-		if err != nil {
-			return err
-		}
-		text = encoded
+	projectID := r.PathValue("project")
+	cacheKey := r.URL.Path + "?format=" + format
+	genBefore := app.DB.Generation()
+	if entry, ok := app.cacheGet(cacheKey, genBefore); ok {
+		w.Header().Set("content-type", entry.contentType)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(entry.body)
 		return nil
-	}); err != nil {
+	}
+
+	var data *exportData
+	var nextExpiry time.Time
+	err := app.DB.Read(r.Context(), func(conn *sql.Conn) error {
+		expired, exp, checkErr := domain.CheckLeaseExpiry(r.Context(), conn, &projectID)
+		if checkErr != nil {
+			return checkErr
+		}
+		if expired {
+			return errNeedsExpiry
+		}
+		nextExpiry = exp
+		loaded, loadErr := loadExportReadOnly(r.Context(), conn, projectID)
+		data = loaded
+		return loadErr
+	})
+	if errors.Is(err, errNeedsExpiry) {
+		err = app.DB.WithTx(r.Context(), func(conn *sql.Conn) error {
+			if expErr := domain.ExpireWorkers(r.Context(), conn, &projectID); expErr != nil {
+				return expErr
+			}
+			if expErr := domain.ExpireReasonLeases(r.Context(), conn, &projectID); expErr != nil {
+				return expErr
+			}
+			_, exp, checkErr := domain.CheckLeaseExpiry(r.Context(), conn, &projectID)
+			if checkErr == nil {
+				nextExpiry = exp
+			}
+			loaded, loadErr := loadExportReadOnly(r.Context(), conn, projectID)
+			data = loaded
+			return loadErr
+		})
+		genBefore = app.DB.Generation()
+	}
+	if err != nil {
 		return err
 	}
+	var text string
+	if format == "timeline" {
+		text = renderTimeline(data)
+	} else {
+		text = renderYAML(data)
+	}
+	body := []byte(text)
+	app.cachePut(cacheKey, genBefore, cachedResponse{
+		contentType: "text/plain; charset=utf-8",
+		body:        body,
+		expiresAt:   nextExpiry,
+	})
 	w.Header().Set("content-type", "text/plain; charset=utf-8")
-	_, _ = w.Write([]byte(text))
+	_, _ = w.Write(body)
 	return nil
 }
 
-func renderYAML(data *exportData) (string, error) {
+func renderYAML(data *exportData) string {
 	origin, goal := "", ""
 	for _, fact := range data.facts {
 		switch fact.ID {
@@ -160,32 +197,178 @@ func renderYAML(data *exportData) (string, error) {
 			goal = fact.Description
 		}
 	}
-	document := exportDocument{
-		Project: exportProject{
-			Title: data.project.Title, Origin: origin, Goal: goal,
-			BootstrapEnabled: data.project.BootstrapEnabled, MaxSteps: data.project.MaxSteps,
-		},
+
+	var b strings.Builder
+	b.Grow(256 + len(data.facts)*80 + len(data.intents)*180 + len(data.hints)*80)
+
+	b.WriteString("project:\n")
+	b.WriteString("  title: ")
+	writeYAMLScalar(&b, data.project.Title)
+	b.WriteByte('\n')
+	b.WriteString("  origin: ")
+	writeYAMLScalar(&b, origin)
+	b.WriteByte('\n')
+	b.WriteString("  goal: ")
+	writeYAMLScalar(&b, goal)
+	b.WriteByte('\n')
+	b.WriteString("  bootstrap_enabled: ")
+	if data.project.BootstrapEnabled {
+		b.WriteString("true\n")
+	} else {
+		b.WriteString("false\n")
 	}
-	for _, hint := range data.hints {
-		created := hint.CreatedAt
-		document.Hints = append(document.Hints, exportHint{Content: hint.Content, Creator: hint.Creator, CreatedAt: formatExportTimestamp(&created)})
+	b.WriteString("  max_steps: ")
+	if data.project.MaxSteps == nil {
+		b.WriteString("null\n")
+	} else {
+		b.WriteString(strconv.Itoa(*data.project.MaxSteps))
+		b.WriteByte('\n')
 	}
-	for _, fact := range data.facts {
-		document.Facts = append(document.Facts, exportFact{ID: fact.ID, Description: fact.Description})
+
+	if len(data.hints) > 0 {
+		b.WriteString("hints:\n")
+		for _, hint := range data.hints {
+			created := hint.CreatedAt
+			b.WriteString("  - content: ")
+			writeYAMLScalar(&b, hint.Content)
+			b.WriteByte('\n')
+			b.WriteString("    creator: ")
+			writeYAMLScalar(&b, hint.Creator)
+			b.WriteByte('\n')
+			b.WriteString("    created_at: ")
+			writeYAMLOptionalString(&b, formatExportTimestamp(&created))
+			b.WriteByte('\n')
+		}
 	}
-	for _, intent := range data.intents {
-		created := intent.CreatedAt
-		concluded := intent.ConcludedAt
-		document.Intents = append(document.Intents, exportIntent{
-			From: intent.From, To: intent.To, Description: intent.Description, Creator: intent.Creator,
-			Worker: intent.Worker, CreatedAt: formatExportTimestamp(&created), ConcludedAt: formatExportTimestamp(concluded),
-		})
+
+	if len(data.facts) == 0 {
+		b.WriteString("facts: []\n")
+	} else {
+		b.WriteString("facts:\n")
+		for _, fact := range data.facts {
+			b.WriteString("  - id: ")
+			writeYAMLScalar(&b, fact.ID)
+			b.WriteByte('\n')
+			b.WriteString("    description: ")
+			writeYAMLScalar(&b, fact.Description)
+			b.WriteByte('\n')
+		}
 	}
-	encoded, err := yaml.Marshal(document)
-	if err != nil {
-		return "", err
+
+	if len(data.intents) > 0 {
+		b.WriteString("intents:\n")
+		for _, intent := range data.intents {
+			created := intent.CreatedAt
+			if len(intent.From) == 0 {
+				b.WriteString("  - from: []\n")
+			} else {
+				b.WriteString("  - from:\n")
+				for _, src := range intent.From {
+					b.WriteString("      - ")
+					writeYAMLScalar(&b, src)
+					b.WriteByte('\n')
+				}
+			}
+			b.WriteString("    to: ")
+			writeYAMLOptionalString(&b, intent.To)
+			b.WriteByte('\n')
+			b.WriteString("    description: ")
+			writeYAMLScalar(&b, intent.Description)
+			b.WriteByte('\n')
+			b.WriteString("    creator: ")
+			writeYAMLScalar(&b, intent.Creator)
+			b.WriteByte('\n')
+			b.WriteString("    worker: ")
+			writeYAMLOptionalString(&b, intent.Worker)
+			b.WriteByte('\n')
+			b.WriteString("    created_at: ")
+			writeYAMLOptionalString(&b, formatExportTimestamp(&created))
+			b.WriteByte('\n')
+			b.WriteString("    concluded_at: ")
+			writeYAMLOptionalString(&b, formatExportTimestamp(intent.ConcludedAt))
+			b.WriteByte('\n')
+		}
 	}
-	return string(encoded), nil
+
+	return b.String()
+}
+
+func writeYAMLOptionalString(b *strings.Builder, value *string) {
+	if value == nil {
+		b.WriteString("null")
+		return
+	}
+	writeYAMLScalar(b, *value)
+}
+
+func writeYAMLScalar(b *strings.Builder, s string) {
+	if isPlainYAMLSafe(s) {
+		b.WriteString(s)
+		return
+	}
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case '"':
+			b.WriteString(`\"`)
+		case '\\':
+			b.WriteString(`\\`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if c < 0x20 || c == 0x7f {
+				b.WriteString(`\x`)
+				const hex = "0123456789abcdef"
+				b.WriteByte(hex[c>>4])
+				b.WriteByte(hex[c&0xf])
+			} else {
+				b.WriteByte(c)
+			}
+		}
+	}
+	b.WriteByte('"')
+}
+
+func isPlainYAMLSafe(s string) bool {
+	n := len(s)
+	if n == 0 {
+		return false
+	}
+	first := s[0]
+	last := s[n-1]
+	if first == ' ' || last == ' ' || last == ':' {
+		return false
+	}
+	// Indicators or digit/sign/dot prefixes that YAML parsers may interpret as non-string.
+	if (first >= '0' && first <= '9') || first == '-' || first == '+' || first == '.' {
+		return false
+	}
+	switch first {
+	case '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`', '~':
+		return false
+	}
+	switch strings.ToLower(s) {
+	case "null", "true", "false", "yes", "no", "on", "off", "y", "n":
+		return false
+	}
+	for i := 0; i < n; i++ {
+		c := s[i]
+		if c < 0x20 || c == 0x7f {
+			return false
+		}
+		if c == ':' && i+1 < n && s[i+1] == ' ' {
+			return false
+		}
+		if c == '#' && i > 0 && s[i-1] == ' ' {
+			return false
+		}
+	}
+	return true
 }
 
 type timelineEvent struct {

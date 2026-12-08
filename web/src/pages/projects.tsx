@@ -84,24 +84,48 @@ export function useProjectsPage() {
     null,
   );
 
+  const projectsPayloadRef = useRef<string | null>(null);
+  const schedulesPayloadRef = useRef<string | null>(null);
+
   async function load() {
-    try {
-      setProjects(await api<ProjectSummary[]>("GET", "/projects"));
-    } catch (error) {
-      toast.show((error as Error).message, "error");
+    const [projectsResult, schedulesResult] = await Promise.allSettled([
+      api<ProjectSummary[]>("GET", "/projects"),
+      api<Schedule[]>("GET", "/schedules"),
+    ]);
+    if (projectsResult.status === "fulfilled") {
+      const serialized = JSON.stringify(projectsResult.value);
+      if (serialized !== projectsPayloadRef.current) {
+        projectsPayloadRef.current = serialized;
+        setProjects(projectsResult.value);
+      }
+    } else {
+      toast.show((projectsResult.reason as Error).message, "error");
     }
-    try {
-      const list = await api<Schedule[]>("GET", "/schedules");
-      setSchedules(Object.fromEntries(list.map((schedule) => [schedule.id, schedule.name])));
-    } catch {
-      /* schedules are optional decoration for grouping */
+    if (schedulesResult.status === "fulfilled") {
+      const map = Object.fromEntries(
+        schedulesResult.value.map((schedule) => [schedule.id, schedule.name]),
+      );
+      const serialized = JSON.stringify(map);
+      if (serialized !== schedulesPayloadRef.current) {
+        schedulesPayloadRef.current = serialized;
+        setSchedules(map);
+      }
     }
   }
 
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => void load(), 5000);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void load();
+    }, 5000);
+    const onVisibility = () => {
+      if (!document.hidden) void load();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

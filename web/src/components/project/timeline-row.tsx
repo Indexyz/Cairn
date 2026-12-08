@@ -13,19 +13,21 @@ import { cn } from "@/lib/utils";
 export const TimelineRow = memo(function TimelineRow({
   entry,
   selected,
+  deferred = false,
   onOpen,
   time,
   dateLabel,
 }: {
   entry: TimelineEvent;
   selected: boolean;
+  deferred?: boolean;
   onOpen: (entry: TimelineEvent) => void;
   time: string;
   dateLabel: string;
 }) {
   const { t } = useTranslation();
   return (
-    <div id={`timeline-entry-${entry.id}`} className="flex gap-2">
+    <div id={`timeline-entry-${entry.id}`} className={cn("flex gap-2", deferred && "timeline-row-deferred")}>
       <div className="flex w-2.5 flex-col items-center">
         <span className={cn("mt-1.5 size-2.5 rounded-full", timelineEventDotClass(entry))} />
         {!entry.isLast && <span className="mt-1 w-px flex-1 bg-border" />}

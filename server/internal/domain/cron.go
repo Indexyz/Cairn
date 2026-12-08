@@ -113,12 +113,85 @@ func cronValue(raw string, names map[string]int) (int, error) {
 
 // Next returns the first occurrence strictly after `after`, in loc's wall clock.
 func (cron *Cron) Next(after time.Time, loc *time.Location) (time.Time, error) {
-	cursor := after.In(loc).Truncate(time.Minute).Add(time.Minute)
-	for step := 0; step < searchMinutes; step++ {
-		if cron.matches(cursor) {
-			return cursor, nil
+	start := after.In(loc).Truncate(time.Minute).Add(time.Minute)
+	limit := start.Add(time.Duration(searchMinutes) * time.Minute)
+	cursor := start
+
+	for cursor.Before(limit) {
+		month := int(cursor.Month())
+		if !cron.month[month] {
+			nextMonth := time.Date(cursor.Year(), cursor.Month()+1, 1, 0, 0, 0, 0, loc)
+			// Guard against hypothetical DST fall-back across month boundary.
+			if prev := nextMonth.Add(-time.Minute); int(prev.Month()) == month {
+				cursor = nextMonth
+			} else {
+				cursor = cursor.Add(time.Minute)
+			}
+			continue
 		}
-		cursor = cursor.Add(time.Minute)
+
+		dayMatches := cron.day[cursor.Day()]
+		weekMatches := cron.weekday[int(cursor.Weekday())]
+		var dayOK bool
+		switch {
+		case cron.dayStar:
+			dayOK = weekMatches
+		case cron.weekStar:
+			dayOK = dayMatches
+		default:
+			dayOK = dayMatches || weekMatches
+		}
+		if !dayOK {
+			curDay := cursor.Day()
+			nextDay := time.Date(cursor.Year(), cursor.Month(), curDay+1, 0, 0, 0, 0, loc)
+			if nextDay.After(cursor) && nextDay.Add(-time.Minute).Day() == curDay {
+				cursor = nextDay
+			} else {
+				cursor = cursor.Add(time.Minute)
+			}
+			continue
+		}
+
+		hour := cursor.Hour()
+		if !cron.hour[hour] {
+			delta := 60 - cursor.Minute()
+			next := cursor.Add(time.Duration(delta) * time.Minute)
+			if next.Minute() == 0 {
+				cursor = next
+			} else {
+				cursor = cursor.Add(time.Minute)
+			}
+			continue
+		}
+
+		minute := cursor.Minute()
+		if !cron.minute[minute] {
+			nextMin := -1
+			for m := minute + 1; m < 60; m++ {
+				if cron.minute[m] {
+					nextMin = m
+					break
+				}
+			}
+			if nextMin >= 0 {
+				next := cursor.Add(time.Duration(nextMin-minute) * time.Minute)
+				if next.Minute() == nextMin && next.Hour() == hour {
+					cursor = next
+				} else {
+					cursor = cursor.Add(time.Minute)
+				}
+			} else {
+				next := cursor.Add(time.Duration(60-minute) * time.Minute)
+				if next.Minute() == 0 {
+					cursor = next
+				} else {
+					cursor = cursor.Add(time.Minute)
+				}
+			}
+			continue
+		}
+
+		return cursor, nil
 	}
 	return time.Time{}, fieldError("cron", "cron never fires", "")
 }

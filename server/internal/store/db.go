@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
+	"sync/atomic"
 
 	_ "modernc.org/sqlite"
 )
@@ -20,11 +23,19 @@ func DefaultPath() string {
 	return filepath.Join(home, ".local", "share", "cairn", "cairn.db")
 }
 
-// DB is the schema owner. One connection serializes writers inside the process;
-// BEGIN IMMEDIATE keeps concurrent processes from racing.
+// DB is the schema owner. A single writer connection serializes mutations inside
+// the process (BEGIN IMMEDIATE guards across processes), while a dedicated
+// read-only WAL pool serves concurrent readers without blocking on each other.
 type DB struct {
-	sql *sql.DB
+	sql     *sql.DB
+	reader  *sql.DB
+	writeMu sync.Mutex
+	seq     atomic.Uint64
 }
+
+// Generation returns the seqlock counter for mutations made through WithTx.
+// Even values indicate no local write transaction is in flight.
+func (db *DB) Generation() uint64 { return db.seq.Load() }
 
 var schema = []string{
 	`CREATE TABLE IF NOT EXISTS settings (
@@ -154,23 +165,51 @@ func Open(path string) (*DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
-	dsn := "file:" + path + "?_pragma=busy_timeout(15000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)"
-	raw, err := sql.Open("sqlite", dsn)
+	basePragmas := "?_pragma=busy_timeout(15000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-64000)&_pragma=mmap_size(268435456)"
+	writerDSN := "file:" + path + basePragmas
+	raw, err := sql.Open("sqlite", writerDSN)
 	if err != nil {
 		return nil, err
 	}
 	raw.SetMaxOpenConns(1)
 	raw.SetMaxIdleConns(1)
+
 	db := &DB{sql: raw}
 	if err := db.migrate(context.Background()); err != nil {
 		raw.Close()
 		return nil, err
 	}
+
+	readerDSN := "file:" + path + basePragmas + "&_pragma=query_only(ON)"
+	reader, err := sql.Open("sqlite", readerDSN)
+	if err != nil {
+		raw.Close()
+		return nil, err
+	}
+	readers := runtime.NumCPU()
+	if readers < 4 {
+		readers = 4
+	}
+	if readers > 16 {
+		readers = 16
+	}
+	reader.SetMaxOpenConns(readers)
+	reader.SetMaxIdleConns(readers)
+	db.reader = reader
 	return db, nil
 }
 
 // Close releases the database.
-func (db *DB) Close() error { return db.sql.Close() }
+func (db *DB) Close() error {
+	var firstErr error
+	if db.reader != nil {
+		firstErr = db.reader.Close()
+	}
+	if err := db.sql.Close(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return firstErr
+}
 
 func (db *DB) migrate(ctx context.Context) error {
 	return db.WithTx(ctx, func(conn *sql.Conn) error {
@@ -249,12 +288,41 @@ func (db *DB) migrate(ctx context.Context) error {
 				return err
 			}
 		}
+		indexes := []string{
+			`CREATE INDEX IF NOT EXISTS idx_facts_project ON facts(project_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_intents_project_created ON intents(project_id, created_at)`,
+			`CREATE INDEX IF NOT EXISTS idx_intents_project_status ON intents(project_id, concluded_at, worker)`,
+			`CREATE INDEX IF NOT EXISTS idx_intents_project_to_fact ON intents(project_id, to_fact_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_intents_active_worker ON intents(last_heartbeat_at) WHERE to_fact_id IS NULL AND worker IS NOT NULL`,
+			`CREATE INDEX IF NOT EXISTS idx_intents_project_active_worker ON intents(project_id, last_heartbeat_at) WHERE to_fact_id IS NULL AND worker IS NOT NULL`,
+			`CREATE INDEX IF NOT EXISTS idx_intents_open_claimed ON intents(project_id, worker) WHERE concluded_at IS NULL AND worker IS NOT NULL`,
+			`CREATE INDEX IF NOT EXISTS idx_intent_sources_project ON intent_sources(project_id, intent_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_hints_project_created ON hints(project_id, created_at, id)`,
+			`CREATE INDEX IF NOT EXISTS idx_projects_created ON projects(created_at)`,
+			`CREATE INDEX IF NOT EXISTS idx_projects_schedule_status ON projects(schedule_id, status, created_at)`,
+			`CREATE INDEX IF NOT EXISTS idx_schedules_due ON schedules(next_run_at) WHERE enabled = 1 AND next_run_at IS NOT NULL`,
+		}
+		if columns["reason_worker"] && columns["reason_last_heartbeat_at"] {
+			indexes = append(indexes,
+				`CREATE INDEX IF NOT EXISTS idx_projects_reason_worker ON projects(reason_last_heartbeat_at, id, reason_worker) WHERE reason_worker IS NOT NULL`,
+			)
+		}
+		for _, stmt := range indexes {
+			if _, err := conn.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("index: %w", err)
+			}
+		}
 		return nil
 	})
 }
 
 // WithTx runs fn inside a BEGIN IMMEDIATE transaction.
 func (db *DB) WithTx(ctx context.Context, fn func(conn *sql.Conn) error) error {
+	db.writeMu.Lock()
+	defer db.writeMu.Unlock()
+	db.seq.Add(1)
+	defer db.seq.Add(1)
+
 	conn, err := db.sql.Conn(ctx)
 	if err != nil {
 		return err
@@ -274,7 +342,28 @@ func (db *DB) WithTx(ctx context.Context, fn func(conn *sql.Conn) error) error {
 	return nil
 }
 
-// Read runs fn in a transaction too, so reads never observe a half-written graph.
+// Read runs fn in a consistent read-only WAL snapshot so concurrent readers do
+// not block each other or observe a half-written graph.
 func (db *DB) Read(ctx context.Context, fn func(conn *sql.Conn) error) error {
-	return db.WithTx(ctx, fn)
+	pool := db.reader
+	if pool == nil {
+		return db.WithTx(ctx, fn)
+	}
+	conn, err := pool.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN DEFERRED"); err != nil {
+		return err
+	}
+	if err := fn(conn); err != nil {
+		_, _ = conn.ExecContext(ctx, "ROLLBACK")
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		_, _ = conn.ExecContext(ctx, "ROLLBACK")
+		return err
+	}
+	return nil
 }

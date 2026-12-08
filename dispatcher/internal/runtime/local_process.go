@@ -70,13 +70,14 @@ func (process *LocalProcess) Start() error {
 	if err := command.Start(); err != nil {
 		return err
 	}
-	go func() {
-		_ = command.Wait()
-		close(done)
-	}()
 	process.drains.Add(2)
 	go process.drain(stdout, &process.stdout)
 	go process.drain(stderr, &process.stderr)
+	go func() {
+		process.drains.Wait()
+		_ = command.Wait()
+		close(done)
+	}()
 	return nil
 }
 

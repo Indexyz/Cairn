@@ -1,8 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
 import cytoscape, { type Core, type ElementDefinition, type NodeSingular } from "cytoscape";
-import dagre from "cytoscape-dagre";
-import klay from "cytoscape-klay";
-import elk from "cytoscape-elk";
 
 import {
   buildElements,
@@ -12,6 +9,7 @@ import {
   highlightIntent,
   highlightMultiFact,
   layoutDirection,
+  layoutEngine,
   layoutOpts,
   syncFactSelections,
 } from "@/lib/graph";
@@ -19,9 +17,28 @@ import type { ElementLayoutMode } from "@/lib/graph-types";
 import type { LayoutMode } from "@/lib/format";
 import type { ProjectDetail, Selection } from "@/lib/types";
 
-cytoscape.use(dagre);
-cytoscape.use(klay);
-cytoscape.use(elk);
+type LayoutEngineName = ReturnType<typeof layoutEngine>;
+
+const loadedEngines = new Map<LayoutEngineName, Promise<void>>();
+
+function ensureLayoutEngine(engine: LayoutEngineName): Promise<void> {
+  const existing = loadedEngines.get(engine);
+  if (existing) return existing;
+  const pending = (async () => {
+    if (engine === "elk") {
+      const mod = await import("cytoscape-elk");
+      cytoscape.use(mod.default);
+    } else if (engine === "klay") {
+      const mod = await import("cytoscape-klay");
+      cytoscape.use(mod.default);
+    } else {
+      const mod = await import("cytoscape-dagre");
+      cytoscape.use(mod.default);
+    }
+  })();
+  loadedEngines.set(engine, pending);
+  return pending;
+}
 
 interface Options {
   containerRef: React.RefObject<HTMLDivElement | null>;
@@ -59,8 +76,19 @@ export function useCytoscape(options: Options) {
   const positionsKey = useRef<ProjectDetail | null>(null);
   const signatureRef = useRef<string | null>(null);
   const fadeFrames = useRef<Set<number>>(new Set());
+  const layoutRunId = useRef(0);
   // The container only exists once the project is loaded, so initialisation must re-run then.
   const hasProject = Boolean(project);
+
+  const runLayout = useCallback((cy: Core, mode: LayoutMode, animate: boolean) => {
+    const runId = ++layoutRunId.current;
+    const engine = layoutEngine(mode);
+    void ensureLayoutEngine(engine).then(() => {
+      if (cyRef.current !== cy || layoutRunId.current !== runId || cy.destroyed()) return;
+      if (cy.nodes().length === 0) return;
+      cy.layout(layoutOpts(mode, animate)).run();
+    });
+  }, []);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -69,12 +97,14 @@ export function useCytoscape(options: Options) {
       container,
       elements: [],
       style: graphStyles(themeRef.current),
-      layout: layoutOpts(layoutRef.current),
+      layout: { name: "preset" },
       minZoom: 0.15,
       maxZoom: 3.5,
     });
     cyRef.current = instance;
     signatureRef.current = null;
+    // Start loading the active layout engine immediately while elements mount.
+    void ensureLayoutEngine(layoutEngine(layoutRef.current));
     // Handy for debugging graph rendering from the console or a headless check.
     (window as unknown as { __cy?: Core }).__cy = instance;
 
@@ -189,93 +219,102 @@ export function useCytoscape(options: Options) {
     if (signature === signatureRef.current) return;
     signatureRef.current = signature;
 
-    const wantedNodes = new Set(
-      elements.filter((element) => "source" in element.data === false).map((element) => element.data.id),
-    );
-    const wantedEdges = new Set(
-      elements
-        .filter((element) => "source" in element.data)
-        .map((element) => element.data.id as string),
-    );
-    const previous = snapshotPositions();
-    const intentsById = new Map(project.intents.map((intent) => [intent.id, intent]));
-    const intentByTarget = new Map(
-      project.intents
-        .filter((intent) => intent.to !== null)
-        .map((intent) => [intent.to as string, intent]),
-    );
-    let structural = false;
-    let added = 0;
-
-    cy.nodes().forEach((node) => {
-      if (!wantedNodes.has(node.id())) {
-        node.remove();
-        structural = true;
-      }
-    });
-    cy.edges().forEach((edge) => {
-      if (!wantedEdges.has(edge.id())) {
-        edge.remove();
-        structural = true;
-      }
-    });
-
+    const wantedNodes = new Set<string>();
+    const wantedEdges = new Set<string>();
     for (const element of elements) {
       const id = element.data.id as string;
-      const existing = cy.getElementById(id);
-      if (existing.length === 0) {
-        let withPosition: ElementDefinition = element;
-        if (!("source" in element.data)) {
-          const nodeData = element.data;
-          if (nodeData.intentId) {
-            const intent = intentsById.get(nodeData.intentId as string);
-            const position =
-              previous.get(id) ?? (intent ? anchorFromIds(intent.from, previous, 32) : null);
-            if (position) withPosition = { ...element, position };
-          } else {
-            const producing = intentByTarget.get(id);
-            const placeholder = producing ? previous.get(`_ph_${producing.id}`) : undefined;
-            const position =
-              placeholder ?? (producing ? anchorFromIds(producing.from, previous, 44) : null);
-            if (position) withPosition = { ...element, position };
-          }
-        }
-        const created = cy.add(withPosition);
-        added += 1;
-        created.addClass("fresh");
-        const fadeFrame = window.requestAnimationFrame(() => {
-          fadeFrames.current.delete(fadeFrame);
-          if (!created.inside()) return;
-          created.animate(
-            { style: { opacity: 1 } },
-            {
-              duration: 450,
-              complete: () => {
-                if (created.inside()) created.removeStyle("opacity");
-              },
-            },
-          );
-          created.removeClass("fresh");
-        });
-        fadeFrames.current.add(fadeFrame);
-        structural = true;
-      } else if (
-        existing.data("nodeType") !== element.data.nodeType ||
-        existing.data("label") !== element.data.label
-      ) {
-        existing.data(element.data);
-        structural = true;
-      } else if (existing.data("status") !== element.data.status) {
-        // Status-only change (claimed / concluded): repaint without a relayout.
-        existing.data(element.data);
-      }
+      if ("source" in element.data) wantedEdges.add(id);
+      else wantedNodes.add(id);
+    }
+    const previous = snapshotPositions();
+    const isInitialLoad = previous.size === 0;
+    const intentsById = new Map(project.intents.map((intent) => [intent.id, intent]));
+    const intentByTarget = new Map<string, ProjectDetail["intents"][number]>();
+    for (const intent of project.intents) {
+      if (intent.to !== null) intentByTarget.set(intent.to, intent);
     }
 
-    // Relayout only when the graph shape changed; status or label updates keep positions.
-    if (structural) cy.layout(layoutOpts(layoutRef.current)).run();
-    if (added > 0) pulseActive();
+    let structural = false;
+    const toAdd: ElementDefinition[] = [];
+
+    cy.batch(() => {
+      if (!isInitialLoad) {
+        const toRemove = cy.elements().filter((ele) => {
+          const id = ele.id();
+          return ele.isNode() ? !wantedNodes.has(id) : !wantedEdges.has(id);
+        });
+        if (toRemove.length > 0) {
+          toRemove.remove();
+          structural = true;
+        }
+      }
+
+      for (const element of elements) {
+        const id = element.data.id as string;
+        const existing = isInitialLoad ? null : cy.getElementById(id);
+        if (!existing || existing.length === 0) {
+          let withPosition: ElementDefinition = element;
+          if (!isInitialLoad && !("source" in element.data)) {
+            const nodeData = element.data;
+            if (nodeData.intentId) {
+              const intent = intentsById.get(nodeData.intentId as string);
+              const position =
+                previous.get(id) ?? (intent ? anchorFromIds(intent.from, previous, 32) : null);
+              if (position) withPosition = { ...element, position };
+            } else {
+              const producing = intentByTarget.get(id);
+              const placeholder = producing ? previous.get(`_ph_${producing.id}`) : undefined;
+              const position =
+                placeholder ?? (producing ? anchorFromIds(producing.from, previous, 44) : null);
+              if (position) withPosition = { ...element, position };
+            }
+          }
+          toAdd.push(withPosition);
+          structural = true;
+        } else if (
+          existing.data("nodeType") !== element.data.nodeType ||
+          existing.data("label") !== element.data.label
+        ) {
+          existing.data(element.data);
+          structural = true;
+        } else if (existing.data("status") !== element.data.status) {
+          // Status-only change (claimed / concluded): repaint without a relayout.
+          existing.data(element.data);
+        }
+      }
+
+      if (toAdd.length > 0) {
+        const created = cy.add(toAdd);
+        // Only fade-in small incremental additions; bulk initial loads render immediately
+        // instead of queuing hundreds of concurrent JS opacity animations.
+        if (!isInitialLoad && toAdd.length <= 30) {
+          created.addClass("fresh");
+          const fadeFrame = window.requestAnimationFrame(() => {
+            fadeFrames.current.delete(fadeFrame);
+            if (cy.destroyed()) return;
+            const live = created.filter((ele) => ele.inside());
+            if (live.length === 0) return;
+            live.animate(
+              { style: { opacity: 1 } },
+              {
+                duration: 450,
+                complete: () => {
+                  if (!cy.destroyed()) live.filter((ele) => ele.inside()).removeStyle("opacity");
+                },
+              },
+            );
+            live.removeClass("fresh");
+          });
+          fadeFrames.current.add(fadeFrame);
+        }
+      }
+    });
+
+    // Relayout only when the graph shape changed; skip animation on initial bulk load.
+    if (structural) runLayout(cy, layoutRef.current, !isInitialLoad && cy.nodes().length <= 150);
+    if (toAdd.length > 0) pulseActive();
     positionsKey.current = project;
-  }, [anchorFromIds, project, snapshotPositions, pulseActive]);
+  }, [anchorFromIds, project, snapshotPositions, pulseActive, runLayout]);
 
   useEffect(() => {
     void positionsKey.current;
@@ -308,8 +347,8 @@ export function useCytoscape(options: Options) {
   useEffect(() => {
     const cy = cyRef.current;
     if (!cy) return;
-    if (cy.nodes().length > 0) cy.layout(layoutOpts(layoutMode)).run();
-  }, [layoutMode]);
+    if (cy.nodes().length > 0) runLayout(cy, layoutMode, cy.nodes().length <= 150);
+  }, [layoutMode, runLayout]);
 
   const fit = useCallback(() => {
     cyRef.current?.fit(undefined, 50);

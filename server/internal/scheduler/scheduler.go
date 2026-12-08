@@ -51,14 +51,25 @@ func scan(scanner interface{ Scan(...any) error }) (*domain.Schedule, error) {
 	if err := json.Unmarshal([]byte(hints), &schedule.Hints); err != nil {
 		return nil, err
 	}
-	for source, target := range map[*sql.NullString]**string{
-		&nextRun: &schedule.NextRunAt, &lastRun: &schedule.LastRunAt, &lastStatus: &schedule.LastStatus,
-		&lastDetail: &schedule.LastDetail, &lastProject: &schedule.LastProjectID,
-	} {
-		if source.Valid {
-			value := source.String
-			*target = &value
-		}
+	if nextRun.Valid {
+		value := nextRun.String
+		schedule.NextRunAt = &value
+	}
+	if lastRun.Valid {
+		value := lastRun.String
+		schedule.LastRunAt = &value
+	}
+	if lastStatus.Valid {
+		value := lastStatus.String
+		schedule.LastStatus = &value
+	}
+	if lastDetail.Valid {
+		value := lastDetail.String
+		schedule.LastDetail = &value
+	}
+	if lastProject.Valid {
+		value := lastProject.String
+		schedule.LastProjectID = &value
 	}
 	return schedule, nil
 }

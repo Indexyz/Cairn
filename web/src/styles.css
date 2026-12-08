@@ -189,6 +189,11 @@
   animation: timelineFlash 1s ease-out;
 }
 
+.timeline-row-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 4.5rem;
+}
+
 @keyframes pulseSoft {
   0%,
   100% {

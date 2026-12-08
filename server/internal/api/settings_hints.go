@@ -9,7 +9,7 @@ import (
 )
 
 func (app *App) getSettings(w http.ResponseWriter, r *http.Request) error {
-	return app.tx(w, r, func(ctx context.Context, conn *sql.Conn) (int, any, error) {
+	return app.readOnly(w, r, func(ctx context.Context, conn *sql.Conn) (int, any, error) {
 		settings := domain.Settings{}
 		if err := conn.QueryRowContext(ctx, "SELECT intent_timeout, reason_timeout, max_workers, max_running_projects, max_project_workers FROM settings WHERE rowid = 1").
 			Scan(&settings.IntentTimeout, &settings.ReasonTimeout, &settings.MaxWorkers, &settings.MaxRunningProjects, &settings.MaxProjectWorkers); err != nil {
