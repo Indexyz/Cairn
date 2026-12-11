@@ -148,7 +148,7 @@ Agents can be given MCP servers from the **MCP** page (or the `mcp.servers` bloc
 Both setup methods require the worker container image:
  
 ```bash
-docker pull ghcr.io/oritera/cairn-worker-container:latest
+docker pull ghcr.io/indexyz/cairn-worker-container:latest
 ```
 
 The image is multi-arch (`linux/amd64`, `linux/arm64`) and Docker picks the host architecture automatically. On an arm64 host that cannot emulate amd64 — or when pinning either side — set `container.platform` in `dispatch.yaml`.
@@ -263,7 +263,7 @@ The flake exports `packages.<system>.cairn`, `overlays.default` and `nixosModule
 
 ```nix
 {
-  inputs.cairn.url = "github:oritera/Cairn";
+  inputs.cairn.url = "github:Indexyz/Cairn";
 
   outputs = { nixpkgs, cairn, ... }: {
     nixosConfigurations.host = nixpkgs.lib.nixosSystem {
@@ -337,8 +337,8 @@ The developers and contributors of this project do not endorse or accept respons
 
 ## Star History
 
-<a href="https://www.star-history.com/#oritera/Cairn&Date" target="_blank" rel="noopener noreferrer">
-  <img src="https://api.star-history.com/svg?repos=oritera/Cairn&type=Date" alt="Star History Chart" />
+<a href="https://www.star-history.com/#Indexyz/Cairn&Date" target="_blank" rel="noopener noreferrer">
+  <img src="https://api.star-history.com/svg?repos=Indexyz/Cairn&type=Date" alt="Star History Chart" />
 </a>
 
 ## ⚖️ License

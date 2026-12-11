@@ -83,7 +83,7 @@ stdenv.mkDerivation {
 
   meta = {
     description = "Fact-graph based collaborative exploration protocol";
-    homepage = "https://github.com/oritera/Cairn";
+    homepage = "https://github.com/Indexyz/Cairn";
     license = lib.licenses.asl20;
     mainProgram = "cairn";
     platforms = lib.platforms.linux;

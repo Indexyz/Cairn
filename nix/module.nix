@@ -438,7 +438,7 @@ in
       container = {
         image = mkOption {
           type = types.str;
-          default = "ghcr.io/oritera/cairn-worker-container:latest";
+          default = "ghcr.io/indexyz/cairn-worker-container:latest";
           description = "Worker container image.";
         };
         network_mode = mkOption {
