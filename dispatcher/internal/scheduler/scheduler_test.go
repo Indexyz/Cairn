@@ -41,6 +41,7 @@ workers:
 		runtimeProjectIDs:    map[string]bool{},
 		workerUnhealthyUntil: map[string]float64{},
 		workerRejectedUntil:  map[string]float64{},
+		workerFailedBackoff:  map[string]failureBackoff{},
 		cleanupPending:       map[string]bool{},
 		inactiveCleanupDone:  map[string]string{},
 		logState:             map[string]string{},
@@ -221,12 +222,14 @@ func TestSelectWorkerReportsEveryBlockReason(t *testing.T) {
 	busy := &config.WorkerConfig{Name: "busy", TaskTypes: []config.TaskType{config.TaskReason}, MaxRunning: 1}
 	unhealthy := &config.WorkerConfig{Name: "unhealthy", TaskTypes: []config.TaskType{config.TaskReason}, MaxRunning: 1}
 	rejected := &config.WorkerConfig{Name: "rejected", TaskTypes: []config.TaskType{config.TaskReason}, MaxRunning: 1}
+	failed := &config.WorkerConfig{Name: "failed", TaskTypes: []config.TaskType{config.TaskReason}, MaxRunning: 1}
 	unsupported := &config.WorkerConfig{Name: "unsupported", TaskTypes: []config.TaskType{config.TaskExplore}, MaxRunning: 1}
-	loop.Config.Workers = []config.WorkerConfig{*busy, *unhealthy, *rejected, *unsupported}
+	loop.Config.Workers = []config.WorkerConfig{*busy, *unhealthy, *rejected, *failed, *unsupported}
 	loop.futures[&RunningTask{ProjectID: "proj", TaskType: "reason", WorkerName: "busy", Cancellation: &runtime.TaskCancellation{}}] = true
 	now := nowSeconds()
 	loop.workerUnhealthyUntil["unhealthy"] = now + 10
 	loop.workerRejectedUntil["proj|reason|rejected"] = now + 20
+	loop.workerFailedBackoff["proj|reason|failed"] = failureBackoff{streak: 2, until: now + 30}
 
 	selection := loop.selectWorker("proj", "reason")
 
@@ -241,6 +244,9 @@ func TestSelectWorkerReportsEveryBlockReason(t *testing.T) {
 	}
 	if len(selection.BlockedRejected) != 1 || !strings.HasPrefix(selection.BlockedRejected[0], "rejected(") {
 		t.Fatalf("rejected = %v", selection.BlockedRejected)
+	}
+	if len(selection.BlockedFailed) != 1 || !strings.HasPrefix(selection.BlockedFailed[0], "failed(") {
+		t.Fatalf("failed = %v", selection.BlockedFailed)
 	}
 	if len(selection.BlockedTaskType) != 1 || selection.BlockedTaskType[0] != "unsupported" {
 		t.Fatalf("task type = %v", selection.BlockedTaskType)
@@ -294,6 +300,48 @@ func TestReapFuturesRecordsOutcomes(t *testing.T) {
 	checkpoint, ok := loop.reasonCheckpoints["p3"]
 	if !ok || checkpoint.FactCount != 3 || checkpoint.OpenIntentCount != 1 {
 		t.Fatalf("checkpoint = %+v", checkpoint)
+	}
+}
+
+func TestReapFuturesAppliesExponentialBackoffOnFailureAndResetsOnSuccess(t *testing.T) {
+	loop := testLoop(t)
+	key := "p1|bootstrap|only"
+
+	wantDelays := []float64{5, 10, 20, 40, 80, 160, 300, 300}
+	for index, want := range wantDelays {
+		before := nowSeconds()
+		task := &RunningTask{ProjectID: "p1", TaskType: "bootstrap", WorkerName: "only", Cancellation: &runtime.TaskCancellation{}, done: make(chan string, 1)}
+		loop.futures[task] = true
+		task.done <- "failed"
+		loop.reapFutures()
+
+		backoff, ok := loop.workerFailedBackoff[key]
+		if !ok {
+			t.Fatalf("attempt %d: backoff missing", index+1)
+		}
+		if backoff.streak != index+1 {
+			t.Fatalf("attempt %d: streak = %d, want %d", index+1, backoff.streak, index+1)
+		}
+		remaining := backoff.until - before
+		if remaining < want-0.5 || remaining > want+2.0 {
+			t.Fatalf("attempt %d: delay = %.2fs, want ~%.0fs", index+1, remaining, want)
+		}
+		selection := loop.selectWorker("p1", "bootstrap")
+		if selection.Worker != nil || len(selection.BlockedFailed) != 1 {
+			t.Fatalf("attempt %d: expected worker blocked by failure backoff, got %+v", index+1, selection)
+		}
+	}
+
+	successTask := &RunningTask{ProjectID: "p1", TaskType: "bootstrap", WorkerName: "only", Cancellation: &runtime.TaskCancellation{}, done: make(chan string, 1)}
+	loop.futures[successTask] = true
+	successTask.done <- "success"
+	loop.reapFutures()
+
+	if _, exists := loop.workerFailedBackoff[key]; exists {
+		t.Fatal("success should clear failure backoff")
+	}
+	if selection := loop.selectWorker("p1", "bootstrap"); selection.Worker == nil {
+		t.Fatalf("expected worker available after success, got %+v", selection)
 	}
 }
 

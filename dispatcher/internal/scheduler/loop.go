@@ -27,6 +27,8 @@ const (
 	instanceIDEnv              = "CAIRN_INSTANCE_ID"
 	unhealthyRetryAfterSeconds = 5.0
 	rejectedRetryAfterSeconds  = 5.0
+	failedRetryInitialSeconds  = 5.0
+	failedRetryMaxSeconds      = 300.0
 	bootstrapIntentDescription = "bootstrap"
 	bootstrapIntentCreator     = "dispatcher.bootstrap"
 )
@@ -77,7 +79,13 @@ type WorkerSelection struct {
 	BlockedBusy      []string
 	BlockedUnhealthy []string
 	BlockedRejected  []string
+	BlockedFailed    []string
 	BlockedTaskType  []string
+}
+
+type failureBackoff struct {
+	streak int
+	until  float64
 }
 
 // Loop is the dispatcher.
@@ -95,6 +103,7 @@ type Loop struct {
 	runtimeProjectIDs    map[string]bool
 	workerUnhealthyUntil map[string]float64
 	workerRejectedUntil  map[string]float64
+	workerFailedBackoff  map[string]failureBackoff
 	globalLoad           protocol.LoadSnapshot
 	serverSettings       protocol.Settings
 	mcpConfig            string
@@ -127,6 +136,7 @@ func New(configPath string) (*Loop, error) {
 		runtimeProjectIDs:    map[string]bool{},
 		workerUnhealthyUntil: map[string]float64{},
 		workerRejectedUntil:  map[string]float64{},
+		workerFailedBackoff:  map[string]failureBackoff{},
 		cleanupPending:       map[string]bool{},
 		inactiveCleanupDone:  map[string]string{},
 		logState:             map[string]string{},
@@ -543,6 +553,7 @@ func (loop *Loop) applyWorkers(models []protocol.WorkerModel) error {
 		loop.lastWorkerSig = ""
 		loop.workerUnhealthyUntil = map[string]float64{}
 		loop.workerRejectedUntil = map[string]float64{}
+		loop.workerFailedBackoff = map[string]failureBackoff{}
 		loop.logChanged("workers/idle", logging.Warning, "no worker models configured, idling until models are added in the UI or in dispatch.yaml")
 		return nil
 	}
@@ -589,6 +600,7 @@ func (loop *Loop) applyWorkers(models []protocol.WorkerModel) error {
 	log.Infof("worker models reloaded count=%d names=%v", len(workers), names)
 	loop.workerUnhealthyUntil = map[string]float64{}
 	loop.workerRejectedUntil = map[string]float64{}
+	loop.workerFailedBackoff = map[string]failureBackoff{}
 	loop.startupChecked = false
 	if err := loop.runStartupHealthchecks(false, false); err != nil {
 		log.Errorf("worker model healthcheck failed error=%s", err)
@@ -945,8 +957,8 @@ func (loop *Loop) dispatchReason(project *protocol.ProjectDetail, exportYAML, tr
 	worker := selection.Worker
 	if worker == nil {
 		loop.logChanged("project:"+projectID+":worker:reason", logging.Info,
-			"no worker available for reason project=%s blocked_busy=%v blocked_unhealthy=%v blocked_rejected=%v",
-			projectID, selection.BlockedBusy, selection.BlockedUnhealthy, selection.BlockedRejected)
+			"no worker available for reason project=%s blocked_busy=%v blocked_unhealthy=%v blocked_rejected=%v blocked_failed=%v",
+			projectID, selection.BlockedBusy, selection.BlockedUnhealthy, selection.BlockedRejected, selection.BlockedFailed)
 		return false
 	}
 	loop.clearLogState("project:" + projectID + ":worker:reason")
@@ -986,8 +998,8 @@ func (loop *Loop) dispatchBootstrap(project *protocol.ProjectDetail, intent *pro
 	worker := selection.Worker
 	if worker == nil {
 		loop.logChanged("project:"+projectID+":worker:bootstrap", logging.Info,
-			"no worker available for bootstrap project=%s intent=%s blocked_busy=%v blocked_unhealthy=%v blocked_rejected=%v",
-			projectID, intent.ID, selection.BlockedBusy, selection.BlockedUnhealthy, selection.BlockedRejected)
+			"no worker available for bootstrap project=%s intent=%s blocked_busy=%v blocked_unhealthy=%v blocked_rejected=%v blocked_failed=%v",
+			projectID, intent.ID, selection.BlockedBusy, selection.BlockedUnhealthy, selection.BlockedRejected, selection.BlockedFailed)
 		return false
 	}
 	loop.clearLogState("project:" + projectID + ":worker:bootstrap")
@@ -1024,8 +1036,8 @@ func (loop *Loop) dispatchExplore(project *protocol.ProjectDetail, exportYAML st
 	worker := selection.Worker
 	if worker == nil {
 		loop.logChanged("project:"+projectID+":worker:explore", logging.Info,
-			"no worker available for explore project=%s intent=%s blocked_busy=%v blocked_unhealthy=%v blocked_rejected=%v",
-			projectID, intent.ID, selection.BlockedBusy, selection.BlockedUnhealthy, selection.BlockedRejected)
+			"no worker available for explore project=%s intent=%s blocked_busy=%v blocked_unhealthy=%v blocked_rejected=%v blocked_failed=%v",
+			projectID, intent.ID, selection.BlockedBusy, selection.BlockedUnhealthy, selection.BlockedRejected, selection.BlockedFailed)
 		return false
 	}
 	loop.clearLogState("project:" + projectID + ":worker:explore")
@@ -1087,15 +1099,20 @@ func (loop *Loop) selectWorker(projectID, taskType string) WorkerSelection {
 			selection.BlockedUnhealthy = append(selection.BlockedUnhealthy, fmt.Sprintf("%s(%.1fs)", worker.Name, until-now))
 			continue
 		}
-		if until := loop.workerRejectedUntil[projectID+"|"+taskType+"|"+worker.Name]; until > now {
+		taskKey := projectID + "|" + taskType + "|" + worker.Name
+		if until := loop.workerRejectedUntil[taskKey]; until > now {
 			selection.BlockedRejected = append(selection.BlockedRejected, fmt.Sprintf("%s(%.1fs)", worker.Name, until-now))
+			continue
+		}
+		if backoff := loop.workerFailedBackoff[taskKey]; backoff.until > now {
+			selection.BlockedFailed = append(selection.BlockedFailed, fmt.Sprintf("%s(%.1fs)", worker.Name, backoff.until-now))
 			continue
 		}
 		candidates = append(candidates, worker)
 	}
 	if len(candidates) == 0 {
-		log.Debugf("worker selection project=%s task=%s no candidates blocked_busy=%v blocked_unhealthy=%v blocked_rejected=%v blocked_task_type=%v",
-			projectID, taskType, selection.BlockedBusy, selection.BlockedUnhealthy, selection.BlockedRejected, selection.BlockedTaskType)
+		log.Debugf("worker selection project=%s task=%s no candidates blocked_busy=%v blocked_unhealthy=%v blocked_rejected=%v blocked_failed=%v blocked_task_type=%v",
+			projectID, taskType, selection.BlockedBusy, selection.BlockedUnhealthy, selection.BlockedRejected, selection.BlockedFailed, selection.BlockedTaskType)
 		return selection
 	}
 	ordered := chooseWorker(candidates, runningCounts)
@@ -1382,6 +1399,26 @@ func (loop *Loop) reapFutures() {
 			delete(loop.workerRejectedUntil, rejectionKey)
 			loop.mu.Unlock()
 		}
+		if outcome == "failed" {
+			loop.mu.Lock()
+			if loop.workerFailedBackoff == nil {
+				loop.workerFailedBackoff = map[string]failureBackoff{}
+			}
+			prev := loop.workerFailedBackoff[rejectionKey]
+			streak := prev.streak + 1
+			delay := failedBackoffSeconds(streak)
+			loop.workerFailedBackoff[rejectionKey] = failureBackoff{
+				streak: streak,
+				until:  nowSeconds() + delay,
+			}
+			loop.mu.Unlock()
+			log.Infof("worker backed off after failure project=%s task=%s worker=%s streak=%d retry_after=%.0fs",
+				task.ProjectID, task.TaskType, task.WorkerName, streak, delay)
+		} else {
+			loop.mu.Lock()
+			delete(loop.workerFailedBackoff, rejectionKey)
+			loop.mu.Unlock()
+		}
 		if outcome == "success" && task.TaskType == "reason" {
 			loop.mu.Lock()
 			loop.reasonCheckpoints[task.ProjectID] = ReasonCheckpoint{
@@ -1633,6 +1670,20 @@ func (loop *Loop) validateServerSettings() error {
 }
 
 func nowSeconds() float64 { return float64(time.Now().UnixNano()) / 1e9 }
+
+func failedBackoffSeconds(streak int) float64 {
+	if streak <= 1 {
+		return failedRetryInitialSeconds
+	}
+	delay := failedRetryInitialSeconds
+	for step := 1; step < streak; step++ {
+		delay *= 2
+		if delay >= failedRetryMaxSeconds {
+			return failedRetryMaxSeconds
+		}
+	}
+	return delay
+}
 
 func stringPtr(value string) *string { return &value }
 

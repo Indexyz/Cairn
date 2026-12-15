@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
 	"context"
@@ -78,6 +79,7 @@ type fakeAPI struct {
 	removeCalls int
 	archivePath string
 	archiveBody []byte
+	missingDirs map[string]bool
 	createdName string
 	platform    *ocispec.Platform
 	createErr   error
@@ -143,6 +145,9 @@ func (api *fakeAPI) ContainerExecInspect(context.Context, string) (container.Exe
 }
 
 func (api *fakeAPI) CopyToContainer(_ context.Context, _, path string, content io.Reader, _ container.CopyToContainerOptions) error {
+	if api.missingDirs[path] {
+		return errdefs.NotFound(errors.New("no such directory: " + path))
+	}
 	api.archivePath = path
 	api.archiveBody, _ = io.ReadAll(content)
 	return nil
@@ -219,6 +224,57 @@ func TestWriteTextFileUsesArchiveAPI(t *testing.T) {
 	}
 	if api.archivePath != "/tmp" || len(api.archiveBody) == 0 {
 		t.Fatalf("archive path=%q size=%d", api.archivePath, len(api.archiveBody))
+	}
+}
+
+func readTarEntries(t *testing.T, archive []byte) map[string]byte {
+	t.Helper()
+	entries := map[string]byte{}
+	reader := tar.NewReader(bytes.NewReader(archive))
+	for {
+		hdr, err := reader.Next()
+		if err == io.EOF {
+			return entries
+		}
+		if err != nil {
+			t.Fatalf("read tar: %v", err)
+		}
+		entries[hdr.Name] = hdr.Typeflag
+	}
+}
+
+func TestWriteTextFilePreservesExistingParentDirectories(t *testing.T) {
+	api := &fakeAPI{states: []string{"running"}}
+	manager := fakeManager(api, config.CompletedStop)
+
+	if err := manager.WriteTextFile("container", "/home/kali/workspace/.mcp.json", "{}"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if api.archivePath != "/home/kali/workspace" {
+		t.Fatalf("archivePath = %q, want /home/kali/workspace", api.archivePath)
+	}
+	entries := readTarEntries(t, api.archiveBody)
+	if len(entries) != 1 || entries[".mcp.json"] != tar.TypeReg {
+		t.Fatalf("entries = %v, want only regular file .mcp.json", entries)
+	}
+}
+
+func TestWriteTextFileCreatesOnlyMissingLeafDirectories(t *testing.T) {
+	api := &fakeAPI{
+		states:      []string{"running"},
+		missingDirs: map[string]bool{"/home/kali/workspace/.pi": true},
+	}
+	manager := fakeManager(api, config.CompletedStop)
+
+	if err := manager.WriteTextFile("container", "/home/kali/workspace/.pi/mcp.json", "{}"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if api.archivePath != "/home/kali/workspace" {
+		t.Fatalf("archivePath = %q, want /home/kali/workspace", api.archivePath)
+	}
+	entries := readTarEntries(t, api.archiveBody)
+	if len(entries) != 2 || entries[".pi"] != tar.TypeDir || entries[".pi/mcp.json"] != tar.TypeReg {
+		t.Fatalf("entries = %v, want only .pi dir and .pi/mcp.json", entries)
 	}
 }
 

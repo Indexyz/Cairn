@@ -431,14 +431,26 @@ func (manager *ContainerManager) forceRemove(name string) error {
 }
 
 func (manager *ContainerManager) copyTextFileToID(containerID, target, content string) error {
-	archivePath, payload, err := textFileArchive(target, content)
+	parts, err := splitContainerFilePath(target)
 	if err != nil {
 		return err
 	}
-	if err := manager.api.CopyToContainer(context.Background(), containerID, archivePath, bytes.NewReader(payload), container.CopyToContainerOptions{}); err != nil {
-		return fmt.Errorf("failed to write container file %s: %w", target, err)
+	// Copy into the deepest existing parent directory so Docker never extracts
+	// root-owned directory headers over existing directories such as /home/kali.
+	for split := len(parts) - 1; split >= 0; split-- {
+		archivePath, payload, err := textFileArchiveAt(parts, split, content)
+		if err != nil {
+			return err
+		}
+		err = manager.api.CopyToContainer(context.Background(), containerID, archivePath, bytes.NewReader(payload), container.CopyToContainerOptions{})
+		if err == nil {
+			return nil
+		}
+		if !errdefs.IsNotFound(err) || split == 0 {
+			return fmt.Errorf("failed to write container file %s: %w", target, err)
+		}
 	}
-	return nil
+	return fmt.Errorf("failed to write container file %s", target)
 }
 
 // InspectState returns the container state, or nil when it does not exist.
@@ -610,10 +622,6 @@ func (manager *ContainerManager) BuildExecProcess(containerName string, env map[
 
 // WriteTextFile copies content into the container through a tar archive.
 func (manager *ContainerManager) WriteTextFile(containerName, target, content string) error {
-	archivePath, payload, err := textFileArchive(target, content)
-	if err != nil {
-		return err
-	}
 	containerID := manager.cachedContainerID(containerName)
 	if containerID == "" {
 		inspect, err := manager.api.ContainerInspect(context.Background(), containerName)
@@ -623,9 +631,9 @@ func (manager *ContainerManager) WriteTextFile(containerName, target, content st
 		containerID = inspect.ID
 		manager.cacheContainerID(containerName, containerID)
 	}
-	if err := manager.api.CopyToContainer(context.Background(), containerID, archivePath, bytes.NewReader(payload), container.CopyToContainerOptions{}); err != nil {
+	if err := manager.copyTextFileToID(containerID, target, content); err != nil {
 		manager.evictContainerID(containerName)
-		return fmt.Errorf("failed to write container file %s: %w", target, err)
+		return err
 	}
 	return nil
 }
@@ -676,23 +684,27 @@ func platformLabel(platform *string) string {
 	return *platform
 }
 
-func textFileArchive(target, content string) (string, []byte, error) {
+func splitContainerFilePath(target string) ([]string, error) {
 	clean := path.Clean(target)
 	if !path.IsAbs(clean) || clean == "/" {
-		return "", nil, fmt.Errorf("container file path must be absolute: %s", target)
+		return nil, fmt.Errorf("container file path must be absolute: %s", target)
 	}
 	parts := strings.Split(strings.TrimPrefix(clean, "/"), "/")
 	for _, part := range parts {
 		if part == "" || part == "." || part == ".." {
-			return "", nil, fmt.Errorf("invalid container file path: %s", target)
+			return nil, fmt.Errorf("invalid container file path: %s", target)
 		}
 	}
+	return parts, nil
+}
+
+func textFileArchiveAt(parts []string, split int, content string) (string, []byte, error) {
 	archivePath := "/"
-	archiveParts := parts
-	if len(parts) > 1 {
-		archivePath = "/" + parts[0]
-		archiveParts = parts[1:]
+	if split > 0 {
+		archivePath = "/" + strings.Join(parts[:split], "/")
 	}
+	archiveParts := parts[split:]
+	now := time.Now()
 
 	var buffer bytes.Buffer
 	writer := tar.NewWriter(&buffer)
@@ -703,13 +715,13 @@ func textFileArchive(target, content string) (string, []byte, error) {
 		} else {
 			parent = parent + "/" + part
 		}
-		if err := writer.WriteHeader(&tar.Header{Name: parent, Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+		if err := writer.WriteHeader(&tar.Header{Name: parent, Typeflag: tar.TypeDir, Mode: 0o755, ModTime: now}); err != nil {
 			return "", nil, err
 		}
 	}
 	payload := []byte(content)
 	name := strings.Join(archiveParts, "/")
-	if err := writer.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(payload))}); err != nil {
+	if err := writer.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(payload)), ModTime: now}); err != nil {
 		return "", nil, err
 	}
 	if _, err := writer.Write(payload); err != nil {
