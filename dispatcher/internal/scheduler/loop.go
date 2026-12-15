@@ -217,17 +217,17 @@ func (loop *Loop) Run(once bool) error {
 		}
 		// Fetch independent server snapshots concurrently to cut 5 sequential RTTs down to 1.
 		var (
-			mcpServers []protocol.MCPServer
-			mcpErr     error
-			models     []protocol.WorkerModel
-			modelsErr  error
-			settings   *protocol.Settings
+			mcpServers  []protocol.MCPServer
+			mcpErr      error
+			models      []protocol.WorkerModel
+			modelsErr   error
+			settings    *protocol.Settings
 			settingsErr error
-			load       *protocol.LoadSnapshot
-			loadErr    error
-			summaries  []protocol.ProjectSummary
-			projErr    error
-			wg         sync.WaitGroup
+			load        *protocol.LoadSnapshot
+			loadErr     error
+			summaries   []protocol.ProjectSummary
+			projErr     error
+			wg          sync.WaitGroup
 		)
 		wg.Add(5)
 		go func() { defer wg.Done(); mcpServers, mcpErr = loop.client.ListMCP() }()

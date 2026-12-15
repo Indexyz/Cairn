@@ -13,10 +13,12 @@ type countingBackend struct {
 	inspectCalls atomic.Int64
 }
 
-func (*countingBackend) Close()                                                              {}
-func (*countingBackend) WorkspacePath(id string) string                                      { return "/tmp/" + id }
-func (*countingBackend) ContainerName(id string) string                                      { return "c-" + id }
-func (*countingBackend) EnsureRunning(id string, _ *runtime.NetworkPolicy) (string, error)   { return "c-" + id, nil }
+func (*countingBackend) Close()                         {}
+func (*countingBackend) WorkspacePath(id string) string { return "/tmp/" + id }
+func (*countingBackend) ContainerName(id string) string { return "c-" + id }
+func (*countingBackend) EnsureRunning(id string, _ *runtime.NetworkPolicy) (string, error) {
+	return "c-" + id, nil
+}
 func (*countingBackend) BuildExecProcess(string, map[string]string, []string, int, int) (runtime.ExecProcess, error) {
 	return nil, nil
 }
