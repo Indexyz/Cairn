@@ -7,11 +7,10 @@ FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS kerbrute
 
 ARG TARGETOS
 ARG TARGETARCH
-# Optional: lifts the anonymous GitHub API rate limit during the build.
-ARG GITHUB_TOKEN=""
-
 RUN apk add --no-cache git
-RUN tag=$(wget -qO- ${GITHUB_TOKEN:+--header="Authorization: Bearer $GITHUB_TOKEN"} https://api.github.com/repos/ropnop/kerbrute/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1) && \
+RUN --mount=type=secret,id=github_token \
+    GITHUB_TOKEN="$(cat /run/secrets/github_token 2>/dev/null || true)" && \
+    tag=$(wget -qO- ${GITHUB_TOKEN:+--header="Authorization: Bearer $GITHUB_TOKEN"} https://api.github.com/repos/ropnop/kerbrute/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1) && \
     test -n "$tag" && \
     git clone --depth 1 --branch "$tag" https://github.com/ropnop/kerbrute.git /src
 WORKDIR /src
@@ -32,7 +31,6 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldfl
 FROM kalilinux/kali-rolling:latest
 
 ARG TARGETARCH
-ARG GITHUB_TOKEN=""
 
 RUN apt update && \
     apt -y install kali-linux-headless && \
@@ -55,7 +53,9 @@ RUN sudo apt update && \
     sudo npm install -g @playwright/cli@latest && \
     cd /tmp && playwright-cli install
 
-RUN cd /tmp && \
+RUN --mount=type=secret,id=github_token,mode=0444 \
+    cd /tmp && \
+    GITHUB_TOKEN="$(cat /run/secrets/github_token 2>/dev/null || true)" && \
     latest() { wget -qO- ${GITHUB_TOKEN:+--header="Authorization: Bearer $GITHUB_TOKEN"} "https://api.github.com/repos/$1/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1; } && \
     KATANA="$(latest projectdiscovery/katana)" && NUCLEI="$(latest projectdiscovery/nuclei)" && \
     DALFOX="$(latest hahwul/dalfox)" && \
@@ -102,22 +102,11 @@ RUN pip3 install tccli awscli --break-system-packages && \
     sudo bash -c "$(curl -fsSL https://aliyuncli.alicdn.com/install.sh)"
 
 RUN sudo npm install -g @openai/codex@latest
-RUN sudo npm install -g @anthropic-ai/claude-code@latest
+RUN sudo npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code@latest
 RUN sudo npm install -g @earendil-works/pi-coding-agent@latest
 
-COPY --from=kerbrute /kerbrute /usr/local/bin/kerbrute
-COPY --from=cairn-mcp-assets /cairn-mcp-assets /usr/local/bin/cairn-mcp-assets
-
-RUN if [ "$TARGETARCH" = "amd64" ]; then \
-        cd /tmp && \
-        wget -q "https://github.com/ropnop/kerbrute/releases/download/v1.0.3/kerbrute_linux_amd64" -O kerbrute && \
-        sudo install -m 0755 kerbrute /usr/local/bin/kerbrute && \
-        rm -f kerbrute; \
-    else \
-        sudo chmod 0755 /usr/local/bin/kerbrute; \
-    fi
-
-RUN sudo chmod +x /usr/local/bin/kerbrute
+COPY --chmod=0755 --from=kerbrute /kerbrute /usr/local/bin/kerbrute
+COPY --chmod=0755 --from=cairn-mcp-assets /cairn-mcp-assets /usr/local/bin/cairn-mcp-assets
 RUN mkdir -p /home/kali/.config/nuclei && \
     echo >> /home/kali/.config/nuclei/config.yaml && \
     echo "disable-update-check: true" >> /home/kali/.config/nuclei/config.yaml && \
@@ -126,7 +115,7 @@ RUN mkdir -p /home/kali/.config/nuclei && \
 RUN sudo rm -rf /usr/lib/llvm-*/build && \
     sudo chmod o+rx /usr/lib/mysql/plugin/auth_pam_tool_dir /etc/ssl/private
 RUN printf '%s\n' 'PS1="${PS1%\\n*} \[\033[0;36m\]\D{%y-%m-%d} - \t\[\033[;32m\]\n${PS1##*\\n}"' >> /home/kali/.bashrc && \
-    mkdir -p /home/kali/workspace && cd /home/kali/workspace && git init
+    mkdir -p /home/kali/workspace/.pi && cd /home/kali/workspace && git init
 ENV TZ=Asia/Shanghai
 ENV PLAYWRIGHT_MCP_BROWSER=chromium
 ENV CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
@@ -134,9 +123,15 @@ ENV CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 ENV CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1
 ENV PYTHONUNBUFFERED=1
 
-COPY ./.agents /home/kali/workspace/.agents
-COPY ./.agents /home/kali/workspace/.claude
-COPY ./AGENTS.md /home/kali/workspace/AGENTS.md
-COPY ./AGENTS.md /home/kali/workspace/CLAUDE.md
+COPY --chown=kali:kali ./.agents /home/kali/workspace/.agents
+COPY --chown=kali:kali ./.agents /home/kali/workspace/.claude
+COPY --chown=kali:kali ./AGENTS.md /home/kali/workspace/AGENTS.md
+COPY --chown=kali:kali ./AGENTS.md /home/kali/workspace/CLAUDE.md
 
 WORKDIR /home/kali/workspace
+
+RUN claude --version && \
+    codex --version && \
+    pi --version && \
+    kerbrute version && \
+    test -x /usr/local/bin/cairn-mcp-assets

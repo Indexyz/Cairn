@@ -6,8 +6,9 @@ The agent CLIs (Claude Code, Codex, Pi), the hacker tools from GitHub releases
 their latest release at build time, so a rebuild is how you pick up upstream
 fixes. Pin a version in the `Dockerfile` if you need byte-reproducible images.
 
-Pass `--build-arg GITHUB_TOKEN=...` to lift the anonymous GitHub API rate limit
-used to resolve the release tags; the publish workflow forwards its token.
+Pass `--secret id=github_token,env=GITHUB_TOKEN` to lift the anonymous GitHub
+API rate limit used to resolve the release tags; the publish workflow forwards
+its token as a BuildKit secret so it never lands in image layer metadata.
 
 The image also carries `cairn-mcp-assets`, the built-in MCP server the dispatcher
 registers for every task. It runs as a stdio child of the agent CLI and needs
