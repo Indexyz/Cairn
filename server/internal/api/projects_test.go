@@ -440,6 +440,75 @@ func TestForkReturns404ForUnknownProject(t *testing.T) {
 	}
 }
 
+func TestForkOverridesOriginGoalAndHints(t *testing.T) {
+	harness := newTestApp(t)
+	projectID := harness.createProject(t)
+
+	status, forked := harness.json(t, http.MethodPost, "/projects/"+projectID+"/fork", map[string]any{
+		"title":  "forked",
+		"origin": "  new origin  ",
+		"goal":   "  new goal  ",
+		"hints": []map[string]any{
+			{"content": "  edited clue  ", "creator": "human"},
+			{"content": "added clue", "creator": "  alice  "},
+		},
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("status = %d payload = %v", status, forked)
+	}
+	facts := forked["facts"].([]any)
+	if facts[0].(map[string]any)["description"] != "new origin" || facts[1].(map[string]any)["description"] != "new goal" {
+		t.Fatalf("facts = %v", facts)
+	}
+	hints := forked["hints"].([]any)
+	if len(hints) != 2 ||
+		hints[0].(map[string]any)["content"] != "edited clue" || hints[0].(map[string]any)["creator"] != "human" ||
+		hints[1].(map[string]any)["content"] != "added clue" || hints[1].(map[string]any)["creator"] != "alice" {
+		t.Fatalf("hints = %v", hints)
+	}
+
+	// Empty hints list clears all hints while preserving source project data.
+	status, noHints := harness.json(t, http.MethodPost, "/projects/"+projectID+"/fork", map[string]any{
+		"hints": []map[string]any{},
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("status = %d payload = %v", status, noHints)
+	}
+	if len(noHints["hints"].([]any)) != 0 {
+		t.Fatalf("expected no hints, got %v", noHints["hints"])
+	}
+
+	// Source project must remain unchanged.
+	_, source := harness.json(t, http.MethodGet, "/projects/"+projectID, nil)
+	sourceFacts := source["facts"].([]any)
+	if sourceFacts[0].(map[string]any)["description"] != "starting point" || sourceFacts[1].(map[string]any)["description"] != "finish" {
+		t.Fatalf("source facts mutated = %v", sourceFacts)
+	}
+	sourceHints := source["hints"].([]any)
+	if len(sourceHints) != 1 || sourceHints[0].(map[string]any)["content"] != "initial clue" {
+		t.Fatalf("source hints mutated = %v", sourceHints)
+	}
+}
+
+func TestForkRejectsInvalidOriginGoalAndHints(t *testing.T) {
+	harness := newTestApp(t)
+	projectID := harness.createProject(t)
+
+	for _, body := range []map[string]any{
+		{"origin": ""},
+		{"origin": "   "},
+		{"goal": ""},
+		{"goal": "   "},
+		{"hint_ids": []string{"h001"}, "hints": []map[string]any{{"content": "x", "creator": "human"}}},
+		{"hints": []map[string]any{{"content": "   ", "creator": "human"}}},
+		{"hints": []map[string]any{{"content": "ok", "creator": "   "}}},
+	} {
+		if status, payload := harness.json(t, http.MethodPost, "/projects/"+projectID+"/fork", body); status != http.StatusUnprocessableEntity {
+			t.Fatalf("body=%v status=%d payload=%v", body, status, payload)
+		}
+	}
+}
+
 func TestOpenAPIAndDocsAreServed(t *testing.T) {
 	harness := newTestApp(t)
 	status, raw := harness.request(t, http.MethodGet, "/openapi.json", nil)

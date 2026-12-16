@@ -1,10 +1,9 @@
 import type { Dispatch, SetStateAction } from "react";
-import { Copy, Download, GitFork, Plus } from "lucide-react";
+import { Copy, Download, Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogClose,
@@ -23,7 +22,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { copyText } from "@/lib/api";
 import { downloadText, snapshotFilename } from "@/lib/download";
-import type { Hint } from "@/lib/types";
 
 interface ProjectsDialogsProps {
   newOpen: boolean;
@@ -61,18 +59,6 @@ interface ProjectsDialogsProps {
   reopenText: string;
   setReopenText: Dispatch<SetStateAction<string>>;
   reopenProject: () => void;
-  forking: { id: string; title: string } | null;
-  setForking: Dispatch<SetStateAction<{ id: string; title: string } | null>>;
-  forkTitle: string;
-  setForkTitle: Dispatch<SetStateAction<string>>;
-  forkHints: Hint[];
-  forkSelected: Set<string>;
-  setForkSelected: Dispatch<SetStateAction<Set<string>>>;
-  forkHintsLoading: boolean;
-  forkHintsFailed: boolean;
-  toggleForkHint: (id: string) => void;
-  forkProject: () => void;
-  forkingBusy: boolean;
   removal: { id: string; title: string } | null;
   setRemoval: Dispatch<SetStateAction<{ id: string; title: string } | null>>;
   deleteProject: () => void;
@@ -98,18 +84,6 @@ export function ProjectsDialogs(props: ProjectsDialogsProps) {
     reopenText,
     setReopenText,
     reopenProject,
-    forking,
-    setForking,
-    forkTitle,
-    setForkTitle,
-    forkHints,
-    forkSelected,
-    setForkSelected,
-    forkHintsLoading,
-    forkHintsFailed,
-    toggleForkHint,
-    forkProject,
-    forkingBusy,
     removal,
     setRemoval,
     deleteProject,
@@ -324,103 +298,6 @@ export function ProjectsDialogs(props: ProjectsDialogsProps) {
             <DialogClose render={<Button variant="outline" />}>{t("common.cancel")}</DialogClose>
             <Button onClick={reopenProject} disabled={!reopenText}>
               {t("project.reopen")}
-            </Button>
-          </DialogFooter>
-        </DialogPopup>
-      </Dialog>
-
-      <Dialog open={!!forking} onOpenChange={(open) => !open && setForking(null)}>
-        <DialogPopup>
-          <DialogHeader>
-            <DialogTitle>{t("projects.fork.title")}</DialogTitle>
-            <DialogDescription>
-              {t("projects.fork.description", {
-                label: forking ? `${forking.id} - ${forking.title}` : "",
-              })}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel className="grid gap-4">
-            <Field>
-              <FieldLabel htmlFor="fork-title">{t("projects.fork.titleLabel")}</FieldLabel>
-              <Input
-                id="fork-title"
-                value={forkTitle}
-                onChange={(event) => setForkTitle(event.target.value)}
-              />
-            </Field>
-            <div className="grid gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <Label>{t("projects.fork.hintsLabel")}</Label>
-                <div className="flex items-center gap-2 text-xs">
-                  <Button
-                    variant="link"
-                    size="xs"
-                    disabled={forkHintsLoading || forkSelected.size === forkHints.length}
-                    onClick={() => setForkSelected(new Set(forkHints.map((hint) => hint.id)))}
-                  >
-                    {t("projects.fork.selectAll")}
-                  </Button>
-                  <Button
-                    variant="link"
-                    size="xs"
-                    disabled={forkHintsLoading || forkSelected.size === 0}
-                    onClick={() => setForkSelected(new Set())}
-                  >
-                    {t("projects.fork.selectNone")}
-                  </Button>
-                </div>
-              </div>
-              <div className="max-h-56 overflow-y-auto rounded-lg border bg-muted/32 p-1.5">
-                {forkHintsLoading ? (
-                  <p className="p-2 text-xs text-muted-foreground">{t("common.loading")}</p>
-                ) : forkHintsFailed ? (
-                  <p className="p-2 text-xs text-muted-foreground">
-                    {t("projects.fork.hintsFailed")}
-                  </p>
-                ) : forkHints.length === 0 ? (
-                  <p className="p-2 text-xs text-muted-foreground">{t("projects.fork.noHints")}</p>
-                ) : (
-                  forkHints.map((hint) => (
-                    <label
-                      key={hint.id}
-                      className="flex cursor-pointer items-start gap-2.5 rounded-md px-2 py-1.5 text-xs transition-colors hover:bg-accent"
-                    >
-                      <Checkbox
-                        className="mt-0.5"
-                        checked={forkSelected.has(hint.id)}
-                        onCheckedChange={() => toggleForkHint(hint.id)}
-                      />
-                      <span className="grid gap-0.5">
-                        <span className="text-foreground">{hint.content}</span>
-                        <span className="text-muted-foreground">
-                          {hint.creator} · {hint.created_at}
-                        </span>
-                      </span>
-                    </label>
-                  ))
-                )}
-              </div>
-              <p className="text-xs text-muted-foreground">
-                {forkHintsFailed
-                  ? t("projects.fork.hintsAllCopied")
-                  : t("projects.fork.hintsSelected", {
-                      selected: forkSelected.size,
-                      total: forkHints.length,
-                    })}
-              </p>
-            </div>
-          </DialogPanel>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setForking(null)} disabled={forkingBusy}>
-              {t("common.cancel")}
-            </Button>
-            <Button
-              onClick={forkProject}
-              disabled={forkingBusy || forkHintsLoading}
-              loading={forkingBusy}
-            >
-              <GitFork className="size-4" />
-              {forkingBusy ? t("common.saving") : t("projects.fork.confirm")}
             </Button>
           </DialogFooter>
         </DialogPopup>

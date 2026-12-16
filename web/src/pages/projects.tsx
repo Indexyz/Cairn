@@ -11,6 +11,10 @@ import {
   Square,
 } from "lucide-react";
 
+import {
+  type ForkFormState,
+  ForkProjectDialog,
+} from "@/components/projects/fork-project-dialog";
 import { ProjectRow } from "@/components/projects/project-row";
 import { ProjectsDialogs } from "@/components/projects/projects-dialogs";
 import { Badge } from "@/components/ui/badge";
@@ -41,7 +45,7 @@ import {
 import { usePrefs } from "@/hooks/use-prefs";
 import { useToast } from "@/hooks/use-toast";
 import { api, fetchText } from "@/lib/api";
-import type { Hint, ProjectDetail, ProjectStatus, ProjectSummary, Schedule } from "@/lib/types";
+import type { ProjectDetail, ProjectStatus, ProjectSummary, Schedule } from "@/lib/types";
 
 export function useProjectsPage() {
   const toast = useToast();
@@ -72,14 +76,18 @@ export function useProjectsPage() {
   const [reopenText, setReopenText] = useState("");
   const [removal, setRemoval] = useState<{ id: string; title: string } | null>(null);
   const [forking, setForking] = useState<{ id: string; title: string } | null>(null);
-  const [forkTitle, setForkTitle] = useState("");
-  const [forkHints, setForkHints] = useState<Hint[]>([]);
-  const [forkSelected, setForkSelected] = useState<Set<string>>(new Set());
-  const [forkHintsLoading, setForkHintsLoading] = useState(false);
-  const [forkHintsFailed, setForkHintsFailed] = useState(false);
+  const [forkForm, setForkForm] = useState<ForkFormState>({
+    title: "",
+    origin: "",
+    goal: "",
+    hints: [],
+  });
+  const [forkLoading, setForkLoading] = useState(false);
+  const [forkLoadFailed, setForkLoadFailed] = useState(false);
   const [forkingBusy, setForkingBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const nextHintId = useRef(1);
+  const forkRequestSeq = useRef(0);
   const [snapshot, setSnapshot] = useState<{ id: string; title: string; text: string } | null>(
     null,
   );
@@ -287,41 +295,67 @@ export function useProjectsPage() {
   }
 
   async function openFork(project: ProjectSummary) {
-    setForkTitle(`${project.title} (fork)`);
+    const seq = ++forkRequestSeq.current;
     setForking({ id: project.id, title: project.title });
-    setForkHints([]);
-    setForkSelected(new Set());
-    setForkHintsFailed(false);
-    setForkHintsLoading(true);
+    setForkForm({
+      title: `${project.title} (fork)`,
+      origin: "",
+      goal: "",
+      hints: [],
+    });
+    setForkLoadFailed(false);
+    setForkLoading(true);
     try {
       const detail = await api<ProjectDetail>("GET", `/projects/${project.id}`);
-      setForkHints(detail.hints);
-      setForkSelected(new Set(detail.hints.map((hint) => hint.id)));
+      if (forkRequestSeq.current !== seq) return;
+      const origin = detail.facts.find((fact) => fact.id === "origin")?.description ?? "";
+      const goal = detail.facts.find((fact) => fact.id === "goal")?.description ?? "";
+      setForkForm((current) => ({
+        ...current,
+        origin,
+        goal,
+        hints: detail.hints.map((hint) => ({
+          key: hint.id,
+          sourceId: hint.id,
+          content: hint.content,
+          creator: hint.creator,
+          createdAt: hint.created_at,
+          included: true,
+        })),
+      }));
     } catch (error) {
-      setForkHintsFailed(true);
+      if (forkRequestSeq.current !== seq) return;
+      setForkLoadFailed(true);
       toast.show((error as Error).message, "error");
     } finally {
-      setForkHintsLoading(false);
+      if (forkRequestSeq.current === seq) setForkLoading(false);
     }
   }
 
-  function toggleForkHint(id: string) {
-    setForkSelected((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  function closeFork() {
+    forkRequestSeq.current += 1;
+    setForking(null);
+    setForkLoading(false);
   }
 
   async function forkProject() {
-    if (!forking || forkingBusy || forkHintsLoading) return;
+    if (!forking || forkingBusy || forkLoading) return;
     setForkingBusy(true);
     try {
-      const forked = await api<ProjectDetail>("POST", `/projects/${forking.id}/fork`, {
-        title: forkTitle.trim() || null,
-        hint_ids: forkHintsFailed ? undefined : [...forkSelected],
-      });
+      const payload = forkLoadFailed
+        ? { title: forkForm.title.trim() || null }
+        : {
+            title: forkForm.title.trim() || null,
+            origin: forkForm.origin.trim(),
+            goal: forkForm.goal.trim(),
+            hints: forkForm.hints
+              .filter((hint) => hint.included && hint.content.trim().length > 0)
+              .map((hint) => ({
+                content: hint.content.trim(),
+                creator: hint.creator,
+              })),
+          };
+      const forked = await api<ProjectDetail>("POST", `/projects/${forking.id}/fork`, payload);
       setForking(null);
       await load();
       toast.show(t("projects.toast.forked", { id: forked.project.id }), "success");
@@ -365,17 +399,14 @@ export function useProjectsPage() {
     deleting,
     expandedGroups,
     filtered,
+    closeFork,
+    forkForm,
+    forkLoadFailed,
+    forkLoading,
     forkProject,
-    forkTitle,
-    forkHints,
-    forkSelected,
-    setForkSelected,
-    forkHintsLoading,
-    forkHintsFailed,
     forking,
     forkingBusy,
     openFork,
-    toggleForkHint,
     newForm,
     newOpen,
     nextHintId,
@@ -387,8 +418,7 @@ export function useProjectsPage() {
     reopenProject,
     reopenText,
     rows,
-    setForkTitle,
-    setForking,
+    setForkForm,
     setNewForm,
     setNewOpen,
     setQuery,
@@ -416,17 +446,14 @@ export function ProjectsPage() {
     deleting,
     expandedGroups,
     filtered,
+    closeFork,
+    forkForm,
+    forkLoadFailed,
+    forkLoading,
     forkProject,
-    forkTitle,
-    forkHints,
-    forkSelected,
-    setForkSelected,
-    forkHintsLoading,
-    forkHintsFailed,
     forking,
     forkingBusy,
     openFork,
-    toggleForkHint,
     newForm,
     newOpen,
     nextHintId,
@@ -438,8 +465,7 @@ export function ProjectsPage() {
     reopenProject,
     reopenText,
     rows,
-    setForkTitle,
-    setForking,
+    setForkForm,
     setNewForm,
     setNewOpen,
     setQuery,
@@ -681,24 +707,25 @@ export function ProjectsPage() {
         reopenText={reopenText}
         setReopenText={setReopenText}
         reopenProject={reopenProject}
-        forking={forking}
-        setForking={setForking}
-        forkTitle={forkTitle}
-        setForkTitle={setForkTitle}
-        forkHints={forkHints}
-        forkSelected={forkSelected}
-        setForkSelected={setForkSelected}
-        forkHintsLoading={forkHintsLoading}
-        forkHintsFailed={forkHintsFailed}
-        toggleForkHint={toggleForkHint}
-        forkProject={forkProject}
-        forkingBusy={forkingBusy}
         removal={removal}
         setRemoval={setRemoval}
         deleteProject={deleteProject}
         snapshot={snapshot}
         setSnapshot={setSnapshot}
         deleting={deleting}
+      />
+
+      <ForkProjectDialog
+        forking={forking}
+        onClose={closeFork}
+        forkForm={forkForm}
+        setForkForm={setForkForm}
+        nextHintId={nextHintId}
+        actorName={actorName}
+        forkLoading={forkLoading}
+        forkLoadFailed={forkLoadFailed}
+        forkingBusy={forkingBusy}
+        forkProject={forkProject}
       />
     </div>
   );

@@ -392,18 +392,26 @@ func (request *CreateProjectRequest) Validate() *ValidationError {
 		return validation
 	}
 	request.NetworkAllowlist = normalized
-	if request.Hints != nil {
-		for index := range *request.Hints {
-			hint := &(*request.Hints)[index]
-			if strings.TrimSpace(hint.Content) == "" {
-				return fieldError("hints", "must not be empty", hint.Content)
-			}
-			if strings.TrimSpace(hint.Creator) == "" {
-				return fieldError("hints", "must not be empty", hint.Creator)
-			}
-			hint.Content = strings.TrimSpace(hint.Content)
-			hint.Creator = strings.TrimSpace(hint.Creator)
+	if validation := validateInlineHints(request.Hints); validation != nil {
+		return validation
+	}
+	return nil
+}
+
+func validateInlineHints(hints *[]CreateHintInline) *ValidationError {
+	if hints == nil {
+		return nil
+	}
+	for index := range *hints {
+		hint := &(*hints)[index]
+		if strings.TrimSpace(hint.Content) == "" {
+			return fieldError("hints", "must not be empty", hint.Content)
 		}
+		if strings.TrimSpace(hint.Creator) == "" {
+			return fieldError("hints", "must not be empty", hint.Creator)
+		}
+		hint.Content = strings.TrimSpace(hint.Content)
+		hint.Creator = strings.TrimSpace(hint.Creator)
 	}
 	return nil
 }
@@ -418,10 +426,39 @@ func (request *CreateProjectRequest) NetworkAllowlistEnabledValue() bool {
 	return request.NetworkAllowlistEnabled != nil && *request.NetworkAllowlistEnabled
 }
 
-// ForkProjectRequest optionally renames the fork and picks which hints to copy.
+// ForkProjectRequest optionally renames the fork, overrides origin/goal, and picks or replaces hints.
 type ForkProjectRequest struct {
-	Title   *string   `json:"title"`
-	HintIDs *[]string `json:"hint_ids"`
+	Title   *string             `json:"title"`
+	Origin  *string             `json:"origin"`
+	Goal    *string             `json:"goal"`
+	HintIDs *[]string           `json:"hint_ids"`
+	Hints   *[]CreateHintInline `json:"hints"`
+}
+
+// Validate normalizes optional fields and checks origin, goal, and hint overrides.
+func (request *ForkProjectRequest) Validate() *ValidationError {
+	request.NormalizeTitle()
+	if request.Origin != nil {
+		text := strings.TrimSpace(*request.Origin)
+		if text == "" {
+			return fieldError("origin", "must not be empty", *request.Origin)
+		}
+		request.Origin = &text
+	}
+	if request.Goal != nil {
+		text := strings.TrimSpace(*request.Goal)
+		if text == "" {
+			return fieldError("goal", "must not be empty", *request.Goal)
+		}
+		request.Goal = &text
+	}
+	if request.Hints != nil && request.HintIDs != nil {
+		return fieldError("hints", "cannot specify both hints and hint_ids", nil)
+	}
+	if validation := validateInlineHints(request.Hints); validation != nil {
+		return validation
+	}
+	return request.ValidateHintIDs()
 }
 
 // NormalizeTitle trims and drops blank titles.

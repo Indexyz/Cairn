@@ -523,15 +523,23 @@ Body：
 
 #### POST /api/projects/{project_id}/fork
 
-以源项目的 `origin`、`goal`、选中的 `hints`、`bootstrap_enabled` 和 `max_steps` 新建一个项目。不复制事实（除 `origin`/`goal`）与意图，hint id 按新项目重新编号，内容与作者保留，创建时间取当前时间。源项目不存在返回 `404`。
+以源项目的 `origin`、`goal`、选中的或自定义的 `hints`、`bootstrap_enabled` 和 `max_steps` 新建一个项目。不复制事实（除 `origin`/`goal`）与意图，hint id 按新项目重新编号，内容与作者保留或采用请求覆盖，创建时间取当前时间。源项目不存在返回 `404`。
 
 Body（可省略）：
 
 ```json
-{ "title": "retry", "hint_ids": ["h001"] }
+{
+  "title": "retry",
+  "origin": "目标 http://192.168.1.20",
+  "goal": "拿到 admin 权限",
+  "hint_ids": ["h001"],
+  "hints": [
+    { "content": "优先看 web 服务", "creator": "human" }
+  ]
+}
 ```
 
-`title` 缺省或全空白时取 `<源标题> (fork)`。`hint_ids` 缺省时复制全部 hint，空数组表示一个也不复制；未知 id、重复 id 或全空白 id 返回 `422`。响应为 `201` 与新项目详情。
+`title` 缺省或全空白时取 `<源标题> (fork)`。`origin`、`goal` 缺省时沿用源项目对应内容，传入全空白字符串返回 `422`。`hints` 与 `hint_ids` 不可同时传入（同时传入返回 `422`）：传入 `hints` 时以该列表作为新项目全部提示（空数组表示不带任何提示，单条 `content`/`creator` 全空白返回 `422`）；未传 `hints` 时按 `hint_ids` 处理——缺省时复制全部 hint，空数组表示一个也不复制，未知 id、重复 id 或全空白 id 返回 `422`。响应为 `201` 与新项目详情。
 
 #### GET /api/projects/{project_id}
 
