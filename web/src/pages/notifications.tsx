@@ -1,32 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Bell, FlaskConical, Pencil, Plus, Trash2 } from "lucide-react";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import {
+  type ChannelForm,
+  NotificationChannelDialog,
+} from "@/components/notifications/notification-channel-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogClose,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { Field, FieldLabel } from "@/components/ui/field";
 import { Frame, FrameFooter, FramePanel } from "@/components/ui/frame";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -69,14 +53,6 @@ const KIND_HINTS: Record<NotificationKind, string> = {
   telegram: "notifications.form.telegramHint",
   webhook: "notifications.form.webhookHint",
 };
-
-interface ChannelForm {
-  name: string;
-  kind: NotificationKind;
-  enabled: boolean;
-  events: NotificationEvent[];
-  config: Record<string, string>;
-}
 
 function emptyForm(): ChannelForm {
   return {
@@ -258,11 +234,6 @@ export function NotificationsPage() {
   } = useNotificationsPage();
   const { t } = useTranslation();
 
-  const kindItems = useMemo(
-    () => KINDS.map((kind) => ({ value: kind, label: t(`notifications.kinds.${kind}`) })),
-    [t],
-  );
-
   return (
     <div className="flex h-full flex-col overflow-hidden">
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b bg-background px-6 py-4">
@@ -407,148 +378,18 @@ export function NotificationsPage() {
         </div>
       </div>
 
-      <Dialog open={!!form} onOpenChange={(open) => !open && setForm(null)}>
-        <DialogPopup className="sm:max-w-xl">
-          <DialogHeader>
-            <DialogTitle>
-              {t(editing ? "notifications.form.editTitle" : "notifications.form.newTitle")}
-            </DialogTitle>
-            <DialogDescription>{t("notifications.form.description")}</DialogDescription>
-          </DialogHeader>
-          {form && (
-            <DialogPanel className="grid gap-4">
-              <Field>
-                <FieldLabel htmlFor="channel-name">{t("notifications.form.name")}</FieldLabel>
-                <Input
-                  id="channel-name"
-                  value={form.name}
-                  placeholder={t("notifications.form.namePlaceholder")}
-                  onChange={(event) =>
-                    setForm((current) =>
-                      current ? { ...current, name: event.target.value } : current,
-                    )
-                  }
-                />
-              </Field>
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                <Field>
-                  <FieldLabel>{t("notifications.form.kind")}</FieldLabel>
-                  <Select
-                    items={kindItems}
-                    value={form.kind}
-                    onValueChange={(value) => {
-                      if (!value) return;
-                      setForm((current) => {
-                        if (!current) return current;
-                        const kind = value as NotificationKind;
-                        return {
-                          ...current,
-                          kind,
-                          config: Object.fromEntries(
-                            KIND_FIELDS[kind].map((key) => [key, current.config[key] ?? ""]),
-                          ),
-                        };
-                      });
-                    }}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectPopup>
-                      {kindItems.map((item) => (
-                        <SelectItem key={item.value} value={item.value}>
-                          {item.label}
-                        </SelectItem>
-                      ))}
-                    </SelectPopup>
-                  </Select>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="channel-enabled">{t("notifications.form.enabled")}</FieldLabel>
-                  <div className="flex h-8.5 items-center sm:h-8">
-                    <Switch
-                      id="channel-enabled"
-                      checked={form.enabled}
-                      onCheckedChange={(checked) =>
-                        setForm((current) =>
-                          current ? { ...current, enabled: checked } : current,
-                        )
-                      }
-                    />
-                  </div>
-                </Field>
-              </div>
-
-              <div className="grid gap-3">
-                {KIND_FIELDS[form.kind].map((key) => (
-                  <Field key={key}>
-                    <FieldLabel htmlFor={`channel-${key}`}>
-                      {t(`notifications.fields.${key}`)}
-                    </FieldLabel>
-                    <Input
-                      id={`channel-${key}`}
-                      value={form.config[key] ?? ""}
-                      placeholder={t(`notifications.placeholders.${key}`)}
-                      className="font-mono text-xs"
-                      onChange={(event) =>
-                        setForm((current) =>
-                          current
-                            ? {
-                                ...current,
-                                config: { ...current.config, [key]: event.target.value },
-                              }
-                            : current,
-                        )
-                      }
-                    />
-                  </Field>
-                ))}
-                <p className="text-xs text-muted-foreground">{t(KIND_HINTS[form.kind])}</p>
-              </div>
-
-              <div className="grid gap-2">
-                <Label>{t("notifications.form.events")}</Label>
-                <div className="flex flex-wrap gap-1.5">
-                  {EVENTS.map((event) => {
-                    const checked = form.events.includes(event);
-                    return (
-                      <Button
-                        key={event}
-                        type="button"
-                        size="sm"
-                        variant={checked ? "default" : "outline"}
-                        aria-pressed={checked}
-                        onClick={() =>
-                          setForm((current) =>
-                            current
-                              ? {
-                                  ...current,
-                                  events: checked
-                                    ? current.events.filter((item) => item !== event)
-                                    : [...current.events, event],
-                                }
-                              : current,
-                          )
-                        }
-                      >
-                        {t(`notifications.events.${event}`)}
-                      </Button>
-                    );
-                  })}
-                </div>
-                <p className="text-xs text-muted-foreground">{t("notifications.form.eventsNote")}</p>
-              </div>
-            </DialogPanel>
-          )}
-          <DialogFooter>
-            <DialogClose render={<Button variant="outline" />}>{t("common.cancel")}</DialogClose>
-            <Button onClick={save} disabled={!valid || saving} loading={saving}>
-              {saving ? t("common.saving") : t("common.save")}
-            </Button>
-          </DialogFooter>
-        </DialogPopup>
-      </Dialog>
+      <NotificationChannelDialog
+        form={form}
+        editing={Boolean(editing)}
+        kinds={KINDS}
+        events={EVENTS}
+        kindFields={KIND_FIELDS}
+        kindHints={KIND_HINTS}
+        valid={valid}
+        saving={saving}
+        setForm={setForm}
+        save={save}
+      />
 
       <ConfirmDialog
         open={!!removal}

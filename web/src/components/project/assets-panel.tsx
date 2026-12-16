@@ -42,15 +42,18 @@ export function AssetsPanel({
   const assets = useMemo(() => project.assets ?? [], [project.assets]);
   const coverage = useMemo(() => summarizeAssetCoverage(assets), [assets]);
   const groups = useMemo(() => groupAssetsByKind(assets), [assets]);
-  const [expanded, setExpanded] = useState<string[]>([]);
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [addOpen, setAddOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Asset | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   const toggle = (assetId: string) =>
-    setExpanded((current) =>
-      current.includes(assetId) ? current.filter((id) => id !== assetId) : [...current, assetId],
-    );
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (next.has(assetId)) next.delete(assetId);
+      else next.add(assetId);
+      return next;
+    });
 
   async function removeAsset() {
     if (!deleteTarget) return;
@@ -129,7 +132,7 @@ export function AssetsPanel({
                   key={asset.id}
                   asset={asset}
                   project={project}
-                  expanded={expanded.includes(asset.id)}
+                  expanded={expanded.has(asset.id)}
                   onToggle={() => toggle(asset.id)}
                   onSelectIntent={onSelectIntent}
                   onSelectFact={onSelectFact}
